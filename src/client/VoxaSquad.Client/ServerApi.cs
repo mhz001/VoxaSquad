@@ -1,0 +1,82 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace VoxaSquad.Client;
+
+public static class ServerApi
+{
+    public record UserInfo(int Id, string Username, string Role);
+    public record LoginResult(string Token, string Username, string Role, int Id);
+    public record Channel(int Id, string Name);
+
+    private static JsonSerializerOptions JsonOpts => new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static Uri EnsureHttp(string addr)
+    {
+        var s = addr.Trim();
+        if (!s.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            s = "http://" + s;
+        return new Uri(s.TrimEnd('/'));
+    }
+
+    public static Uri WsUri(string addr, string token)
+    {
+        var http = EnsureHttp(addr);
+        var wsScheme = http.Scheme == "https" ? "wss" : "ws";
+        return new Uri($"{wsScheme}://{http.Host}:{http.Port}/ws?token={Uri.EscapeDataString(token)}");
+    }
+
+    public static async Task<HttpResponseMessage> RegisterAsync(string addr, string username, string password, CancellationToken ct = default)
+    {
+        using var http = new HttpClient();
+        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/register", new { username, password }, ct);
+        return res;
+    }
+
+    public static async Task<LoginResult> LoginAsync(string addr, string username, string password, CancellationToken ct = default)
+    {
+        using var http = new HttpClient();
+        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/login", new { username, password }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty login response");
+    }
+
+    public static async Task<UserInfo> GetMeAsync(string addr, string token, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var body = await http.GetFromJsonAsync<UserInfo>(EnsureHttp(addr) + "/me", JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty /me response");
+    }
+
+    public static async Task<List<Channel>> GetChannelsAsync(string addr, string token, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var body = await http.GetFromJsonAsync<ChannelsResponse>(EnsureHttp(addr) + "/channels", JsonOpts, ct);
+        return body?.Channels ?? new List<Channel>();
+    }
+
+    public static async Task<UserInfo> PromoteAsync(string addr, string token, string targetUsername, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/admin/promote", new { username = targetUsername }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<UserInfo>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty promote response");
+    }
+
+    public static async Task<Channel> RenameChannelAsync(string addr, string token, int channelId, string newName, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/admin/rename-channel", new { channel_id = channelId, name = newName }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<Channel>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty rename response");
+    }
+
+    private record ChannelsResponse(List<Channel> Channels);
+}

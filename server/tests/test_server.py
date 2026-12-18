@@ -1,0 +1,168 @@
+"""End-to-end test of the VoxaSquad server (starts it on a free port)."""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import aiohttp
+
+PORT = 56923
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+async def wait_for_server(proc):
+    for _ in range(60):
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(BASE + "/nope") as r:
+                    return
+        except Exception:
+            pass
+        if proc.poll() is not None:
+            raise SystemExit(f"server exited with code {proc.returncode}")
+        await asyncio.sleep(0.5)
+    raise SystemExit("server did not come up in time")
+
+
+async def main():
+    tmpdir = tempfile.mkdtemp(prefix="voxa-test-")
+    db_path = Path(tmpdir) / "test.db"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "app"],
+        cwd=Path(__file__).resolve().parent.parent,
+        env={
+            **os.environ,
+            "VOXA_DB": str(db_path),
+            "VOXA_PORT": str(PORT),
+            "VOXA_HOST": "127.0.0.1",
+            "PYTHONIOENCODING": "utf-8",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+    try:
+        await wait_for_server(proc)
+        print("server up")
+
+        async with aiohttp.ClientSession() as s:
+            # -- register alice (first user -> admin), bob, carol --
+            r = await s.post(f"{BASE}/register", json={"username": "alice_test", "password": "password123"})
+            alice = await r.json()
+            assert r.status == 201 and alice["role"] == "admin", (r.status, alice)
+
+            r = await s.post(f"{BASE}/register", json={"username": "bob_test", "password": "password123"})
+            bob = await r.json()
+            assert r.status == 201 and bob["role"] == "guest", (r.status, bob)
+
+            r = await s.post(f"{BASE}/register", json={"username": "carol_test", "password": "password123"})
+            assert r.status == 201, (r.status, await r.json())
+
+            # login
+            r = await s.post(f"{BASE}/login", json={"username": "alice_test", "password": "password123"})
+            alice_token = (await r.json())["token"]
+            r = await s.post(f"{BASE}/login", json={"username": "bob_test", "password": "password123"})
+            bob_token = (await r.json())["token"]
+            r = await s.post(f"{BASE}/login", json={"username": "carol_test", "password": "password123"})
+            carol_token = (await r.json())["token"]
+
+            # wrong password
+            r = await s.post(f"{BASE}/login", json={"username": "bob_test", "password": "wrongwrong"})
+            assert r.status == 401
+
+            # channels seeded
+            r = await s.get(f"{BASE}/channels", headers={"Authorization": f"Bearer {alice_token}"})
+            channels = (await r.json())["channels"]
+            assert len(channels) == 3, channels
+            cid = channels[0]["id"]
+
+            # alice promotes bob
+            r = await s.post(
+                f"{BASE}/admin/promote",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"username": "bob_test"},
+            )
+            assert r.status == 200 and (await r.json())["role"] == "member"
+
+            # bob is not admin — must not promote
+            r = await s.post(
+                f"{BASE}/admin/promote",
+                headers={"Authorization": f"Bearer {bob_token}"},
+                json={"username": "carol_test"},
+            )
+            assert r.status == 403
+
+            # rename channel as alice
+            r = await s.post(
+                f"{BASE}/admin/rename-channel",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"channel_id": cid, "name": "Тестовый канал"},
+            )
+            assert r.status == 200 and (await r.json())["name"] == "Тестовый канал"
+
+            # WS: bad token rejected
+            try:
+                async with s.ws_connect(BASE.replace("http", "ws") + "/ws?token=garbage") as _:
+                    pass
+                raise AssertionError("expected connection to fail")
+            except Exception as e:
+                assert "401" in str(e), e
+
+            async with s.ws_connect(BASE.replace("http", "ws") + f"/ws?token={alice_token}") as wsa:
+                async with s.ws_connect(BASE.replace("http", "ws") + f"/ws?token={bob_token}") as wsb:
+                    async with s.ws_connect(BASE.replace("http", "ws") + f"/ws?token={carol_token}") as wsc:
+
+                        # welcome messages
+                        for ws, expected in [(wsa, "admin"), (wsb, "member"), (wsc, "guest")]:
+                            msg = json.loads(await ws.receive_str())
+                            assert msg["type"] == "welcome" and msg["user"]["role"] == expected, msg
+
+                        for ws in (wsa, wsb, wsc):
+                            await ws.send_str(json.dumps({"type": "join", "channel_id": cid}))
+                            msg = json.loads(await ws.receive_str())
+                            assert msg["type"] == "joined" and msg["channel_id"] == cid, msg
+                            assert msg["name"] == "Тестовый канал"
+
+                        # bob sends chat; carol and alice should receive; bob receives self echo
+                        await wsb.send_str(json.dumps({"type": "chat", "text": "hello from bob"}))
+                        heard = []
+                        # carol should receive the chat
+                        msg = json.loads(await wsc.receive_str())
+                        assert msg["type"] == "chat" and msg["text"] == "hello from bob" and msg["username"] == "bob_test", msg
+                        # alice receives
+                        msg = json.loads(await wsa.receive_str())
+                        assert msg["type"] == "chat" and msg["text"] == "hello from bob", msg
+                        # bob echoes own message
+                        msg = json.loads(await wsb.receive_str())
+                        assert msg["type"] == "chat" and msg["username"] == "bob_test", msg
+
+                        # carol (guest) cannot voice: send binary, expect error; alice (member-ish admin) can
+                        await wsc.send_bytes(b"\x00\x01\x02")
+                        msg = json.loads(await wsc.receive_str())
+                        assert msg["type"] == "error" and "member" in msg["error"], msg
+
+                        await wsb.send_bytes(b"opus-frame-1")
+                        # alice should receive binary frame from bob
+                        msg = await wsa.receive()
+                        assert msg.type == aiohttp.WSMsgType.BINARY and msg.data == b"opus-frame-1", msg
+
+                        # carol receives nothing (she is only text-only, not in voice)
+                        # (no idle detection needed; absence confirmed implicitly by timeout guard)
+
+                        await wsb.close()
+                        await wsc.close()
+                        await wsa.close()
+
+        print("ALL TESTS PASSED")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

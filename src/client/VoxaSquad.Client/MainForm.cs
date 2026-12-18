@@ -1,0 +1,457 @@
+using System.Text;
+using System.Text.Json;
+
+namespace VoxaSquad.Client;
+
+public sealed class MainForm : Form
+{
+    private Settings _settings = new();
+    private string _token = "";
+    private string _role = "";
+    private int _currentChannelId = 0;
+    private string _currentChannelName = "";
+    private bool _voiceJoined = false;
+
+    private readonly WsClient _ws = new();
+    private AudioPipeline? _audio;
+
+    private readonly List<ServerApi.Channel> _channels = new();
+
+    // UI
+    private TextBox txtServer = null!;
+    private Label lblHeaderStatus = null!;
+    private TextBox txtUsername = null!;
+    private TextBox txtPassword = null!;
+    private Button btnLogin = null!;
+    private Button btnRegister = null!;
+    private Label lblIdentity = null!;
+    private ListBox lstChannels = null!;
+    private RichTextBox rtbChat = null!;
+    private TextBox txtMsg = null!;
+    private Button btnSend = null!;
+    private Button btnVoice = null!;
+    private Label lblVoiceState = null!;
+    private GroupBox grpAdmin = null!;
+    private TextBox txtPromoteTarget = null!;
+    private Button btnPromote = null!;
+    private TextBox txtRenameName = null!;
+    private Button btnRename = null!;
+    private Label lblStatusBar = null!;
+
+    public MainForm()
+    {
+        BuildUi();
+        LoadSettings();
+    }
+
+    private void BuildUi()
+    {
+        Text = "VoxaSquad";
+        Width = 920;
+        Height = 720;
+        StartPosition = FormStartPosition.CenterScreen;
+        Font = new Font("Segoe UI", 9.5f);
+
+        // header
+        var header = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Color.FromArgb(33, 37, 41) };
+        var headerServerLabel = new Label { Text = "Сервер:", Dock = DockStyle.Left, Width = 65, ForeColor = Color.Gainsboro, AutoSize = true, Padding = new Padding(6, 9, 0, 0), Font = new Font("Segoe UI", 9f) };
+        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(6, 6, 6, 6) };
+        lblHeaderStatus = new Label { Dock = DockStyle.Right, AutoSize = true, ForeColor = Color.Gainsboro, Padding = new Padding(0, 10, 8, 0) };
+        lblHeaderStatus.Text = "Не подключено";
+        header.Controls.Add(headerServerLabel);
+        header.Controls.Add(txtServer);
+        header.Controls.Add(lblHeaderStatus);
+        Controls.Add(header);
+
+        // auth panel
+        var authPanel = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(248, 249, 250) };
+        txtUsername = new TextBox { PlaceholderText = "username", Dock = DockStyle.Left, Width = 140, Margin = new Padding(8, 12, 4, 8) };
+        txtPassword = new TextBox { PlaceholderText = "password (8+)", UseSystemPasswordChar = true, Dock = DockStyle.Left, Width = 140, Margin = new Padding(4, 12, 4, 8) };
+        btnLogin = new Button { Text = "Войти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        btnRegister = new Button { Text = "Регистрация", Dock = DockStyle.Left, Width = 100, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat };
+        btnLogin.Click += async (_, _) => await DoLogin(false);
+        btnRegister.Click += async (_, _) => await DoLogin(true);
+        lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(80, 80, 80) };
+        authPanel.Controls.Add(lblIdentity);
+        authPanel.Controls.Add(btnRegister);
+        authPanel.Controls.Add(btnLogin);
+        authPanel.Controls.Add(txtPassword);
+        authPanel.Controls.Add(txtUsername);
+        Controls.Add(authPanel);
+
+        // channels (left)
+        lstChannels = new ListBox { Dock = DockStyle.Left, Width = 210, BorderStyle = BorderStyle.FixedSingle };
+        lstChannels.SelectedIndexChanged += async (_, _) => await OnChannelSelected();
+        Controls.Add(lstChannels);
+
+        // admin panel (bottom)
+        grpAdmin = new GroupBox { Text = "Админ", Dock = DockStyle.Bottom, Height = 104, Visible = false, Padding = new Padding(8) };
+        txtPromoteTarget = new TextBox { Text = "", Dock = DockStyle.Left, Width = 150, PlaceholderText = "имя гостя", Margin = new Padding(0, 6, 0, 0) };
+        btnPromote = new Button { Text = "Повысить", Dock = DockStyle.Left, Width = 95, Margin = new Padding(4, 6, 0, 0) };
+        btnPromote.Click += async (_, _) => await PromoteTarget();
+        var adminCol1 = new Panel { Dock = DockStyle.Fill, Height = 36 };
+        var adminRow1 = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(0) };
+        adminRow1.Controls.Add(btnPromote);
+        adminRow1.Controls.Add(txtPromoteTarget);
+
+        txtRenameName = new TextBox { Dock = DockStyle.Left, Width = 150, PlaceholderText = "новое имя канала", Margin = new Padding(0, 42, 0, 0) };
+        btnRename = new Button { Text = "Переименовать", Dock = DockStyle.Left, Width = 105, Margin = new Padding(4, 42, 0, 0) };
+        btnRename.Click += async (_, _) => await RenameChannel();
+        var adminRow2 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 0, 0, 0) };
+        adminRow2.Controls.Add(btnRename);
+        adminRow2.Controls.Add(txtRenameName);
+
+        var adminMain = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 12, 6, 6) };
+        adminMain.Controls.Add(adminRow1);
+        adminMain.Controls.Add(adminRow2);
+        grpAdmin.Controls.Add(adminMain);
+        Controls.Add(grpAdmin);
+
+        // status bar (bottom-most)
+        lblStatusBar = new Label { Dock = DockStyle.Bottom, Height = 24, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
+        Controls.Add(lblStatusBar);
+
+        // main content area (right/center)
+        var main = new Panel { Dock = DockStyle.Fill };
+
+        // chat window
+        rtbChat = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 11f), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230), WordWrap = true };
+
+        // bottom controls
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 128, Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41) };
+
+        var sendRow = new Panel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8, 4, 8, 4) };
+        txtMsg = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Сообщение в канале...", Font = new Font("Segoe UI", 11f), BorderStyle = BorderStyle.FixedSingle };
+        btnSend = new Button { Dock = DockStyle.Right, Text = "Отправить", Width = 100, BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Height = 34, Margin = new Padding(6, 4, 0, 4) };
+        btnSend.Click += async (_, _) => await SendMessage();
+        txtMsg.KeyPress += async (_, e) => { if (e.KeyChar == (char)Keys.Enter) { e.Handled = true; await SendMessage(); } };
+        sendRow.Controls.Add(txtMsg);
+        sendRow.Controls.Add(btnSend);
+
+        var voiceRow = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8, 8, 8, 8) };
+        btnVoice = new Button { Dock = DockStyle.Left, Text = "🎤 Присоединиться к голосу", Width = 220, Height = 34, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        btnVoice.Click += (_, _) => ToggleVoice();
+        lblVoiceState = new Label { Dock = DockStyle.Fill, AutoSize = false, ForeColor = Color.FromArgb(200, 200, 200), Text = "Голос: вы не в канале", Font = new Font("Segoe UI", 10f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
+        voiceRow.Controls.Add(lblVoiceState);
+        voiceRow.Controls.Add(btnVoice);
+
+        bottom.Controls.Add(sendRow);
+        bottom.Controls.Add(voiceRow);
+
+        main.Controls.Add(rtbChat);
+        main.Controls.Add(bottom);
+
+        Controls.Add(main); // fill last
+
+        Resize += (_, _) => { };
+    }
+
+    #region session
+
+    private void LoadSettings()
+    {
+        _settings = Settings.Load();
+        txtServer.Text = _settings.ServerAddress;
+        txtUsername.Text = _settings.Username;
+        SetHeaderStatus("Не подключено");
+
+        if (_settings.ApiToken != "")
+        {
+            _token = _settings.ApiToken;
+            _role = _settings.Role;
+            _ = TryAutoConnect();
+        }
+    }
+
+    private async Task TryAutoConnect()
+    {
+        try
+        {
+            var user = await ServerApi.GetMeAsync(_settings.ServerAddress, _token);
+            _role = user.Role;
+            lblIdentity.Text = $"{user.Username} ({user.Role})";
+            grpAdmin.Visible = _role == "admin";
+            await ConnectWs();
+        }
+        catch (Exception ex)
+        {
+            SetHeaderStatus($"Сессия недействительна: {ex.Message}");
+            _settings.ApiToken = "";
+            _settings.Save();
+        }
+    }
+
+    private async Task ConnectWs()
+    {
+        try
+        {
+            var wsUri = ServerApi.WsUri(_settings.ServerAddress, _token);
+            _ws.OnMessage += OnMessage;
+            _ws.OnBinary += OnBinary;
+            _ws.OnClosed += () => BeginInvoke(() => OnDisconnected());
+            await _ws.ConnectAsync(wsUri.ToString());
+            SetHeaderStatus("Подключено");
+            await RefreshChannels();
+        }
+        catch (Exception ex)
+        {
+            SetHeaderStatus($"Ошибка: {ex.Message}");
+        }
+    }
+
+    private void OnDisconnected()
+    {
+        SetHeaderStatus("Отключено");
+        if (_voiceJoined) { _audio?.Stop(); _voiceJoined = false; btnVoice.Text = "🎤 Присоединиться к голосу"; lblVoiceState.Text = "Голос: вы не в канале"; }
+    }
+
+    private void SetHeaderStatus(string text) => lblHeaderStatus.Text = text;
+    private void SetStatusBar(string text) => lblStatusBar.Text = text;
+
+    #endregion
+
+    #region messages
+
+    private void OnMessage(JsonElement msg)
+    {
+        var type = msg.GetProperty("type").GetString();
+        switch (type)
+        {
+            case "welcome":
+                if (msg.TryGetProperty("user", out var u))
+                {
+                    _role = u.GetProperty("role").GetString() ?? "";
+                    var uname = u.GetProperty("username").GetString() ?? "";
+                    BeginInvoke(() => {
+                        lblIdentity.Text = $"{uname} ({_role})";
+                        grpAdmin.Visible = _role == "admin";
+                    });
+                }
+                if (msg.TryGetProperty("channels", out var chans))
+                {
+                    _channels.Clear();
+                    foreach (var c in chans.EnumerateArray())
+                        _channels.Add(new ServerApi.Channel(c.GetProperty("id").GetInt32(), c.GetProperty("name").GetString() ?? ""));
+                    BeginInvoke(RenderChannelList);
+                }
+                break;
+            case "joined":
+                BeginInvoke(() => {
+                    if (msg.TryGetProperty("name", out var chName)) _currentChannelName = chName.GetString() ?? "";
+                    if (msg.TryGetProperty("history", out var history))
+                    {
+                        rtbChat.Clear();
+                        foreach (var m in history.EnumerateArray()) AppendChatLine(m);
+                    }
+                });
+                break;
+            case "chat":
+                BeginInvoke(() => AppendChatLine(msg));
+                break;
+            case "error":
+                var err = msg.TryGetProperty("error", out var e) ? e.GetString() : "";
+                BeginInvoke(() => SetStatusBar($"Ошибка: {err}"));
+                break;
+        }
+    }
+
+    private void OnBinary(byte[] payload)
+    {
+        BeginInvoke(new Action(() =>
+        {
+            if (_audio != null && _voiceJoined) _audio.OnInboundFrame(payload);
+        }));
+    }
+
+    private void AppendChatLine(JsonElement msg)
+    {
+        var username = msg.TryGetProperty("username", out var u) ? u.GetString() : "?";
+        var text = msg.GetProperty("text").GetString() ?? "";
+        string ts = "";
+        if (msg.TryGetProperty("created_at", out var t) && t.ValueKind == JsonValueKind.Number)
+        {
+            try { ts = (DateTimeOffset.FromUnixTimeSeconds((long)t.GetDouble())).LocalDateTime.ToString("HH:mm:ss"); } catch { }
+        }
+        var line = $"[{ts}] {username}: {text}";
+        rtbChat.AppendText(line + "\r\n");
+        rtbChat.ScrollToCaret();
+    }
+
+    #endregion
+
+    #region actions
+
+    private async Task RefreshChannels()
+    {
+        try
+        {
+            var channels = await ServerApi.GetChannelsAsync(_settings.ServerAddress, _token);
+            _channels.Clear();
+            _channels.AddRange(channels);
+            RenderChannelList();
+        }
+        catch { }
+    }
+
+    private void RenderChannelList()
+    {
+        lstChannels.Items.Clear();
+        foreach (var c in _channels)
+            lstChannels.Items.Add(new ChannelItem(c.Id, c.Name));
+        if (lstChannels.Items.Count > 0 && lstChannels.SelectedIndex < 0)
+            lstChannels.SelectedIndex = 0;
+    }
+
+    private async Task OnChannelSelected()
+    {
+        if (!_ws.IsConnected || lstChannels.SelectedItem is not ChannelItem item) return;
+        _currentChannelId = item.Id;
+        _currentChannelName = item.Name;
+        await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
+    }
+
+    private async void ToggleVoice()
+    {
+        if (_voiceJoined)
+        {
+            _audio?.Stop();
+            _voiceJoined = false;
+            btnVoice.Text = "🎤 Присоединиться к голосу";
+            lblVoiceState.Text = "Голос: вы не в канале";
+            return;
+        }
+        try
+        {
+            if (_currentChannelId == 0)
+            {
+                SetStatusBar("Сначала выберите канал");
+                return;
+            }
+            _audio = new AudioPipeline(_ws);
+            _audio.Start();
+            _voiceJoined = true;
+            btnVoice.Text = "🎤 Покинуть голос";
+            lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}»";
+            SetStatusBar($"Вы в голосовом канале «{_currentChannelName}»");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка аудио: {ex.Message}");
+            _voiceJoined = false;
+        }
+    }
+
+    private async Task SendMessage()
+    {
+        var text = txtMsg.Text.Trim();
+        if (text.Length == 0 || !_ws.IsConnected) return;
+        txtMsg.Clear();
+        await _ws.SendJsonAsync(new { type = "chat", text });
+    }
+
+    private async Task DoLogin(bool isRegister)
+    {
+        var username = txtUsername.Text.Trim();
+        var password = txtPassword.Text;
+        if (username.Length == 0 || password.Length == 0)
+        {
+            SetHeaderStatus("Введите имя и пароль");
+            return;
+        }
+        _settings.ServerAddress = txtServer.Text.Trim();
+        _settings.Username = username;
+        _settings.Save();
+
+        try
+        {
+            if (isRegister)
+            {
+                var res = await ServerApi.RegisterAsync(_settings.ServerAddress, username, password);
+                if ((int)res.StatusCode != 201 && (int)res.StatusCode != 409)
+                {
+                    SetHeaderStatus($"Регистрация: {res.StatusCode}");
+                    return;
+                }
+            }
+            var login = await ServerApi.LoginAsync(_settings.ServerAddress, username, password);
+            _token = login.Token;
+            _role = login.Role;
+            _settings.ApiToken = login.Token;
+            _settings.Username = login.Username;
+            _settings.Role = login.Role;
+            _settings.Save();
+            txtPassword.Clear();
+            lblIdentity.Text = $"{login.Username} ({login.Role})";
+            grpAdmin.Visible = login.Role == "admin";
+            await ConnectWs();
+        }
+        catch (Exception ex)
+        {
+            SetHeaderStatus($"Ошибка: {ex.Message}");
+        }
+    }
+
+    private async Task PromoteTarget()
+    {
+        var target = txtPromoteTarget.Text.Trim();
+        if (target.Length == 0) { SetStatusBar("Введите имя пользователя для повышения"); return; }
+        try
+        {
+            var user = await ServerApi.PromoteAsync(_settings.ServerAddress, _token, target);
+            SetStatusBar($"{user.Username} → {user.Role}");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка повышения: {ex.Message}");
+        }
+    }
+
+    private async Task RenameChannel()
+    {
+        var newName = txtRenameName.Text.Trim();
+        if (newName.Length == 0 || _currentChannelId == 0) { SetStatusBar("Введите новое имя и выберите канал"); return; }
+        try
+        {
+            var channel = await ServerApi.RenameChannelAsync(_settings.ServerAddress, _token, _currentChannelId, newName);
+            for (int i = 0; i < _channels.Count; i++)
+                if (_channels[i].Id == channel.Id) _channels[i] = channel;
+            _currentChannelName = channel.Name;
+            RenderChannelList();
+            txtRenameName.Clear();
+            SetStatusBar($"Канал переименован: {channel.Name}");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка переименования: {ex.Message}");
+        }
+    }
+
+    #endregion
+
+    #region lifecycle
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        _audio?.Stop();
+        _ws.Disconnect();
+        _settings.Save();
+        base.OnFormClosing(e);
+    }
+
+    private sealed record ChannelItem(int Id, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if ((keyData & Keys.Modifiers) == Keys.Control && keyData == (Keys.Control | Keys.W))
+        {
+            Close();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    #endregion
+}

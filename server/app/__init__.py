@@ -1,0 +1,1 @@
+"""VoxaSquad server package."""

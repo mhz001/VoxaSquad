@@ -1,0 +1,98 @@
+# VoxaSquad — сервер
+
+Мини-сервер для голосового и текстового чата (авторизация, роли, каналы, приглашения).
+Однопользовательский/маленький прод-сервер: 1 процесс, SQLite, без Docker.
+
+## Требования (Debian)
+- Python 3.12+
+- Сетьный доступ по TCP (port 56921 по умолчанию)
+
+## Быстрый старт
+```bash
+cd server
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m app
+```
+Первый зарегистрированный пользователь автоматически становится `admin`.
+
+## Запуск под systemd
+```ini
+# /etc/systemd/system/voxa.service
+[Unit]
+Description=VoxaSquad server
+After=network.target
+
+[Service]
+Type=simple
+User=voxa
+WorkingDirectory=/opt/voxa/server
+Environment=VOXA_HOST=0.0.0.0
+Environment=VOXA_PORT=56921
+Environment=VOXA_DB=/opt/voxa/server/voxa.db
+Environment=VOXA_JWT_SECRET=change-me-in-production
+ExecStart=/opt/voxa/server/.venv/bin/python -m app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+```bash
+systemctl daemon-reload
+systemctl enable --now voxa
+```
+
+## Переменные окружения
+| Переменная | По умолчанию | Описание |
+|---|---|---|
+| `VOXA_HOST` | `0.0.0.0` | Адрес прослушивания |
+| `VOXA_PORT` | `56921` | Порт (непопулярная зона 49152–65535) |
+| `VOXA_DB` | `./voxa.db` | Путь к SQLite |
+| `VOXA_JWT_SECRET` | `dev-secret-change-me` | Секрет подписи JWT (обязательно сменить в проде) |
+
+## HTTP API
+| Метод | Путь | Auth | Описание |
+|---|---|---|---|
+| POST | `/register` | — | `{username, password}` → `201 {id, username, role}` |
+| POST | `/login` | — | `{username, password}` → `{token, username, role, id}` |
+| GET | `/me` | Bearer JWT | Текущий пользователь |
+| GET | `/channels` | Bearer JWT | Список каналов |
+| POST | `/admin/promote` | admin | `{username}` → повышает гостя до member |
+| POST | `/admin/rename-channel` | admin | `{channel_id, name}` → переименование канала |
+
+## WebSocket `/ws?token=<JWT>`
+Сначала клиент получает `welcome {user, channels}`.
+
+**Join канала**: `{"type":"join","channel_id":N}`
+→ ответ `joined {channel_id, name, history:[...]}` (последние 50 сообщений)
+
+**Текст**: `{"type":"chat","text":"..."}`
+→ broadcast всем в канале, хранится в SQLite (лимит 500 на канал).
+Гостевая учетка имеет доступ к тексту.
+
+**Голос (opus binary)**: бинарный фрейм с opus-аудио.
+Только member/admin. Сервер пересылает всем остальным в том же канале.
+
+**Ошибки**: `{"type":"error","error":"..."}`
+
+## Структура
+```
+server/
+  app/
+    config.py     # конфиг
+    db.py         # SQLite (aiosqlite): users, channels, messages
+    auth.py       # argon2id + JWT
+    routes.py     # HTTP handlers + auth middleware
+    ws.py         # WebSocket handlers
+    app.py        # app factory + lifecycle
+    __main__.py   # python -m app
+  tests/
+    test_server.py  # E2E: register/login/channels/voice
+  requirements.txt
+```
+## Тесты
+```bash
+cd server
+.venv/bin/python tests/test_server.py
+```
