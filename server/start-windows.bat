@@ -2,10 +2,15 @@
 setlocal
 cd /d "%~dp0"
 
-REM VoxaSquad server — Windows launcher (development)
-REM Uses the project venv (server\.venv). Creates it on first run.
+REM ==========================================
+REM  VoxaSquad server — Windows launcher
+REM  Опционально: start-windows.bat [порт]
+REM  Пример:        start-windows.bat 60000
+REM ==========================================
 
-if not defined VOXA_PORT set VOXA_PORT=56921
+set PORT=56921
+if not "%~1"=="" set PORT=%~1
+set VOXA_PORT=%PORT%
 
 if not exist ".venv\Scripts\python.exe" (
     echo [1/2] Creating virtual environment ^(.venv^)...

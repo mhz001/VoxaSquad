@@ -14,6 +14,15 @@
 - `server/README_WINDOWS.md` — запуск сервера на Windows для теста (без изменений кода)
 - `src/client/VoxaSquad.Client/README.md` — сборка exe
 
+## Запуск сервера на Windows (бат-файл)
+```bat
+server\start-windows.bat
+```
+Первый запуск создаст `.venv` и поставит зависимости. Можно передать порт аргументом:
+```bat
+server\start-windows.bat 60000
+```
+
 ## Быстрый старт (Windows, для теста)
 ```powershell
 cd server
