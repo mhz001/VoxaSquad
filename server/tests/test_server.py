@@ -128,7 +128,35 @@ async def main():
                             assert msg["type"] == "joined" and msg["channel_id"] == cid, msg
                             assert msg["name"] == "Тестовый канал"
 
-                        # bob sends chat; carol and alice should receive; bob receives self echo
+                        # carol is in a channel; alice renames the channel via HTTP
+                        r2 = await s.post(
+                            f"{BASE}/admin/rename-channel",
+                            headers={"Authorization": f"Bearer {alice_token}"},
+                            json={"channel_id": cid, "name": "Переименованный канал"},
+                        )
+                        assert r2.status == 200
+
+                        # bob should receive the channel_renamed broadcast
+                        got_rename = False
+                        for _ in range(10):
+                            msg2 = await wsb.receive_json()
+                            if isinstance(msg2, dict) and msg2.get("type") == "channel_renamed":
+                                assert msg2["name"] == "Переименованный канал"
+                                got_rename = True
+                                break
+                        assert got_rename, "bob did not receive channel_renamed"
+
+                        # carol and alice receive the same rename broadcast — drain it
+                        for _ in range(10):
+                            m = await wsc.receive_json()
+                            if isinstance(m, dict) and m.get("type") == "channel_renamed":
+                                break
+                        for _ in range(10):
+                            m = await wsa.receive_json()
+                            if isinstance(m, dict) and m.get("type") == "channel_renamed":
+                                break
+
+                                                # bob sends chat; carol and alice should receive; bob receives self echo
                         await wsb.send_str(json.dumps({"type": "chat", "text": "hello from bob"}))
                         heard = []
                         # carol should receive the chat

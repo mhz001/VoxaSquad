@@ -5,6 +5,7 @@ from functools import wraps
 from aiohttp import web
 
 from . import auth, db as db_module
+from . import ws as ws_module
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 
@@ -127,6 +128,15 @@ async def handle_rename_channel(request):
     channel = await db_module.db.rename_channel(channel_id, name)
     if channel is None:
         return web.json_response({"error": "channel not found"}, status=404)
+    # Notify connected clients so their channel lists stay in sync.
+    try:
+        await ws_module.broadcast_global_json({
+            "type": "channel_renamed",
+            "channel_id": channel["id"],
+            "name": channel["name"],
+        })
+    except Exception:
+        pass
     return web.json_response(channel)
 
 

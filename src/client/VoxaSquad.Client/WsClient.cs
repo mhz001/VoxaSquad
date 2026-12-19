@@ -10,7 +10,6 @@ public sealed class WsClient : IDisposable
     private CancellationTokenSource? _cts;
 
     public event Action<JsonElement>? OnMessage;
-    public event Action<Exception>? OnError;
     public event Action? OnClosed;
 
     public bool IsConnected => _ws?.State == WebSocketState.Open;

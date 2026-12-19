@@ -16,6 +16,9 @@ public sealed class MainForm : Form
     private AudioPipeline? _audio;
 
     private readonly List<ServerApi.Channel> _channels = new();
+    private bool _wsEventsWired = false;
+    private bool _autoReconnect = false;
+    private int _reconnectAttempts = 0;
 
     // UI
     private TextBox txtServer = null!;
@@ -186,9 +189,13 @@ public sealed class MainForm : Form
         try
         {
             var wsUri = ServerApi.WsUri(_settings.ServerAddress, _token);
-            _ws.OnMessage += OnMessage;
-            _ws.OnBinary += OnBinary;
-            _ws.OnClosed += () => BeginInvoke(() => OnDisconnected());
+            if (!_wsEventsWired)
+            {
+                _ws.OnMessage += OnMessage;
+                _ws.OnBinary += OnBinary;
+                _ws.OnClosed += () => BeginInvoke(() => OnDisconnected());
+                _wsEventsWired = true;
+            }
             await _ws.ConnectAsync(wsUri.ToString());
             SetHeaderStatus("Подключено");
             await RefreshChannels();
@@ -202,7 +209,38 @@ public sealed class MainForm : Form
     private void OnDisconnected()
     {
         SetHeaderStatus("Отключено");
-        if (_voiceJoined) { _audio?.Stop(); _voiceJoined = false; btnVoice.Text = "🎤 Присоединиться к голосу"; lblVoiceState.Text = "Голос: вы не в канале"; }
+        _voiceJoined = false;
+        btnVoice.Text = "🎤 Присоединиться к голосу";
+        lblVoiceState.Text = "Голос: вы не в канале";
+        try { _audio?.Stop(); _audio = null; } catch { }
+
+        if (!_autoReconnect && !_settings.ApiToken.Equals("") && _settings.ApiToken != null)
+        {
+            _autoReconnect = true;
+            _ = AutoReconnectLoop();
+        }
+    }
+
+    private async Task AutoReconnectLoop()
+    {
+        while (_autoReconnect && !_ws.IsConnected)
+        {
+            _reconnectAttempts++;
+            SetHeaderStatus($"Переподключение ({_reconnectAttempts})...");
+            await Task.Delay(3000);
+            if (!_ws.IsConnected)
+            {
+                try { await ConnectWs(); } catch { }
+            }
+        }
+        if (_ws.IsConnected)
+        {
+            _reconnectAttempts = 0;
+            SetHeaderStatus("Подключено");
+            // Re-join the current channel after reconnect.
+            if (_currentChannelId > 0)
+                await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
+        }
     }
 
     private void SetHeaderStatus(string text) => lblHeaderStatus.Text = text;
@@ -243,6 +281,17 @@ public sealed class MainForm : Form
                         rtbChat.Clear();
                         foreach (var m in history.EnumerateArray()) AppendChatLine(m);
                     }
+                });
+                break;
+            case "channel_renamed":
+                BeginInvoke(() =>
+                {
+                    var id = msg.GetProperty("channel_id").GetInt32();
+                    var name = msg.GetProperty("name").GetString() ?? "";
+                    for (int i = 0; i < _channels.Count; i++)
+                        if (_channels[i].Id == id) _channels[i] = _channels[i] with { Name = name };
+                    if (_currentChannelId == id) _currentChannelName = name;
+                    RenderChannelList();
                 });
                 break;
             case "chat":
@@ -383,6 +432,8 @@ public sealed class MainForm : Form
             txtPassword.Clear();
             lblIdentity.Text = $"{login.Username} ({login.Role})";
             grpAdmin.Visible = login.Role == "admin";
+            _autoReconnect = false;
+            _reconnectAttempts = 0;
             await ConnectWs();
         }
         catch (Exception ex)

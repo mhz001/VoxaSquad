@@ -35,6 +35,17 @@ async def broadcast_json(channel_id, sender_ws, message):
                 await ws.close()
 
 
+async def broadcast_global_json(message):
+    """Send a JSON message to every connected client (used for channel rename)."""
+    for ws in list(connections.keys()):
+        if ws.closed:
+            continue
+        try:
+            await send_json(ws, message)
+        except Exception:
+            pass
+
+
 async def broadcast_binary(channel_id, sender_ws, payload):
     for ws, state in list(connections.items()):
         if ws is sender_ws:
