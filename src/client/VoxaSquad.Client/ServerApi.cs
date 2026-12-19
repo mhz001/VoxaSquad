@@ -15,13 +15,17 @@ public static class ServerApi
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
-    private static Uri EnsureHttp(string addr)
+    private static string NormalizeBase(string addr)
     {
         var s = addr.Trim();
         if (!s.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             s = "http://" + s;
-        return new Uri(s.TrimEnd('/'));
+        return s.TrimEnd('/');
     }
+
+    private static Uri BuildUri(string addr, string path) => new(NormalizeBase(addr) + path);
+
+    private static Uri EnsureHttp(string addr) => new(NormalizeBase(addr));
 
     public static Uri WsUri(string addr, string token)
     {
@@ -33,14 +37,14 @@ public static class ServerApi
     public static async Task<HttpResponseMessage> RegisterAsync(string addr, string username, string password, CancellationToken ct = default)
     {
         using var http = new HttpClient();
-        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/register", new { username, password }, ct);
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/register"), new { username, password }, ct);
         return res;
     }
 
     public static async Task<LoginResult> LoginAsync(string addr, string username, string password, CancellationToken ct = default)
     {
         using var http = new HttpClient();
-        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/login", new { username, password }, ct);
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/login"), new { username, password }, ct);
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty login response");
@@ -49,21 +53,21 @@ public static class ServerApi
     public static async Task<UserInfo> GetMeAsync(string addr, string token, CancellationToken ct = default)
     {
         using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
-        var body = await http.GetFromJsonAsync<UserInfo>(EnsureHttp(addr) + "/me", JsonOpts, ct);
+        var body = await http.GetFromJsonAsync<UserInfo>(BuildUri(addr, "/me"), JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty /me response");
     }
 
     public static async Task<List<Channel>> GetChannelsAsync(string addr, string token, CancellationToken ct = default)
     {
         using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
-        var body = await http.GetFromJsonAsync<ChannelsResponse>(EnsureHttp(addr) + "/channels", JsonOpts, ct);
+        var body = await http.GetFromJsonAsync<ChannelsResponse>(BuildUri(addr, "/channels"), JsonOpts, ct);
         return body?.Channels ?? new List<Channel>();
     }
 
     public static async Task<UserInfo> PromoteAsync(string addr, string token, string targetUsername, CancellationToken ct = default)
     {
         using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
-        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/admin/promote", new { username = targetUsername }, ct);
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/admin/promote"), new { username = targetUsername }, ct);
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<UserInfo>(JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty promote response");
@@ -72,7 +76,7 @@ public static class ServerApi
     public static async Task<Channel> RenameChannelAsync(string addr, string token, int channelId, string newName, CancellationToken ct = default)
     {
         using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
-        var res = await http.PostAsJsonAsync(EnsureHttp(addr) + "/admin/rename-channel", new { channel_id = channelId, name = newName }, ct);
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/admin/rename-channel"), new { channel_id = channelId, name = newName }, ct);
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<Channel>(JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty rename response");
