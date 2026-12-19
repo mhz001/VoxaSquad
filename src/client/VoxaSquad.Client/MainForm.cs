@@ -364,6 +364,8 @@ public sealed class MainForm : Form
         if (_voiceJoined)
         {
             _audio?.Stop();
+            _audio?.Dispose();
+            _audio = null;
             _voiceJoined = false;
             btnVoice.Text = "🎤 Присоединиться к голосу";
             lblVoiceState.Text = "Голос: вы не в канале";
@@ -484,6 +486,7 @@ public sealed class MainForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _audio?.Stop();
+        _audio?.Dispose();
         _ws.Disconnect();
         _settings.Save();
         base.OnFormClosing(e);
