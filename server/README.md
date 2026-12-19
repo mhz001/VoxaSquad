@@ -3,20 +3,21 @@
 Мини-сервер для голосового и текстового чата (авторизация, роли, каналы, приглашения).
 Однопользовательский/маленький прод-сервер: 1 процесс, SQLite, без Docker.
 
-## Требования (Debian)
-- Python 3.12+
-- Сетьный доступ по TCP (port 56921 по умолчанию)
+## Требования
+- Python 3.12+ (проверен на 3.14)
+- Сеть по TCP (порт 56921 по умолчанию)
+- Debian для прода / Windows для локального теста
 
-## Быстрый старт
+## Быстрый старт (Windows/Linux)
 ```bash
 cd server
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python -m app
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt          # Windows: .venv\Scripts\pip install -r requirements.txt
+.venv/bin/python -m app                            # Windows: .venv\Scripts\python -m app
 ```
 Первый зарегистрированный пользователь автоматически становится `admin`.
 
-## Запуск под systemd
+## Запуск под systemd (Debian/Linux)
 ```ini
 # /etc/systemd/system/voxa.service
 [Unit]
@@ -43,6 +44,9 @@ systemctl daemon-reload
 systemctl enable --now voxa
 ```
 
+## Windows для локального теста
+См. `README_WINDOWS.md` — запуск сервера из `server\.venv`, без изменений кода.
+
 ## Переменные окружения
 | Переменная | По умолчанию | Описание |
 |---|---|---|
@@ -59,7 +63,7 @@ systemctl enable --now voxa
 | GET | `/me` | Bearer JWT | Текущий пользователь |
 | GET | `/channels` | Bearer JWT | Список каналов |
 | POST | `/admin/promote` | admin | `{username}` → повышает гостя до member |
-| POST | `/admin/rename-channel` | admin | `{channel_id, name}` → переименование канала |
+| POST | `/admin/rename-channel` | admin | `{channel_id, name}` → переименование канала (+ broadcast в WS) |
 
 ## WebSocket `/ws?token=<JWT>`
 Сначала клиент получает `welcome {user, channels}`.
@@ -73,6 +77,9 @@ systemctl enable --now voxa
 
 **Голос (opus binary)**: бинарный фрейм с opus-аудио.
 Только member/admin. Сервер пересылает всем остальным в том же канале.
+
+**События от сервера**:
+- `channel_renamed {channel_id, name}` — после успешного переименования канала админом
 
 **Ошибки**: `{"type":"error","error":"..."}`
 
@@ -94,5 +101,5 @@ server/
 ## Тесты
 ```bash
 cd server
-.venv/bin/python tests/test_server.py
+.venv/bin/python tests/test_server.py    # Windows: .venv\Scripts\python.exe tests/test_server.py
 ```
