@@ -14,7 +14,7 @@ if not "%~1"=="" set PORT=%~1
 set VOXA_PORT=%PORT%
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [1/2] Создание виртуального окружения (.venv)...
+    echo [1/2] Создание виртуального окружения...
     python -m venv .venv
     if errorlevel 1 (
         echo.
