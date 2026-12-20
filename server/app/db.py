@@ -31,14 +31,23 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
 
 class Database:
     def __init__(self):
-        self._conn = None
+        self._conn: aiosqlite.Connection | None = None
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        """Active connection, or RuntimeError if not connected."""
+        if self._conn is None:
+            raise RuntimeError("Database is not connected")
+        return self._conn
 
     async def connect(self):
         self._conn = await aiosqlite.connect(str(config.DB_PATH))
-        self._conn.row_factory = aiosqlite.Row
-        await self._conn.executescript(SCHEMA)
+        conn = self._conn
+        assert conn is not None
+        conn.row_factory = aiosqlite.Row
+        await conn.executescript(SCHEMA)
         await self._seed_default_channels()
-        await self._conn.commit()
+        await self.conn.commit()
 
     async def close(self):
         if self._conn is not None:
@@ -46,41 +55,46 @@ class Database:
             self._conn = None
 
     async def _seed_default_channels(self):
-        cur = await self._conn.execute("SELECT COUNT(*) AS c FROM channels")
+        cur = await self.conn.execute("SELECT COUNT(*) AS c FROM channels")
         row = await cur.fetchone()
+        assert row is not None
         if row["c"] == 0:
             for name in config.DEFAULT_CHANNELS:
-                await self._conn.execute(
+                await self.conn.execute(
                     "INSERT INTO channels(name, created_at) VALUES (?, ?)",
                     (name, time.time()),
                 )
 
     # -- users --
     async def create_user(self, username, password_hash, role="guest"):
-        cur = await self._conn.execute(
+        cur = await self.conn.execute(
             "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
             (username, password_hash, role, time.time()),
         )
-        await self._conn.commit()
-        return await self.get_user_by_id(cur.lastrowid)
+        await self.conn.commit()
+        row = await self.get_user_by_id(cur.lastrowid)
+        if row is None:
+            raise RuntimeError("Failed to load newly created user")
+        return row
 
     async def create_guest_user(self, username):
         # No password — guest accounts are joined, not authenticated.
         return await self.create_user(username, "", role="guest")
 
     async def get_user_by_username(self, username):
-        cur = await self._conn.execute(
+        cur = await self.conn.execute(
             "SELECT * FROM users WHERE username = ?", (username,)
         )
         return await cur.fetchone()
 
     async def get_user_by_id(self, user_id):
-        cur = await self._conn.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+        cur = await self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,))
         return await cur.fetchone()
 
     async def count_users(self):
-        cur = await self._conn.execute("SELECT COUNT(*) AS c FROM users")
+        cur = await self.conn.execute("SELECT COUNT(*) AS c FROM users")
         row = await cur.fetchone()
+        assert row is not None
         return row["c"]
 
     async def user_exists(self, username):
@@ -91,36 +105,36 @@ class Database:
         row = await self.get_user_by_username(username)
         if row is None or row["role"] != "guest":
             return None
-        await self._conn.execute("UPDATE users SET role = 'member' WHERE id = ?", (row["id"],))
-        await self._conn.commit()
+        await self.conn.execute("UPDATE users SET role = 'member' WHERE id = ?", (row["id"],))
+        await self.conn.commit()
         return await self.get_user_by_id(row["id"])
 
     # -- channels --
     async def list_channels(self):
-        cur = await self._conn.execute("SELECT id, name FROM channels ORDER BY id")
+        cur = await self.conn.execute("SELECT id, name FROM channels ORDER BY id")
         return [dict(r) for r in await cur.fetchall()]
 
     async def get_channel(self, channel_id):
-        cur = await self._conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,))
+        cur = await self.conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,))
         row = await cur.fetchone()
         return dict(row) if row else None
 
     async def rename_channel(self, channel_id, name):
-        cur = await self._conn.execute("UPDATE channels SET name = ? WHERE id = ?", (name, channel_id))
+        cur = await self.conn.execute("UPDATE channels SET name = ? WHERE id = ?", (name, channel_id))
         if cur.rowcount == 0:
             return None
-        await self._conn.commit()
+        await self.conn.commit()
         return await self.get_channel(channel_id)
 
     # -- messages --
     async def save_message(self, channel_id, sender_id, text):
         ts = time.time()
-        cur = await self._conn.execute(
+        cur = await self.conn.execute(
             "INSERT INTO messages(channel_id, sender_id, text, created_at) VALUES (?, ?, ?, ?)",
             (channel_id, sender_id, text, ts),
         )
         await self._trim_messages(channel_id)
-        await self._conn.commit()
+        await self.conn.commit()
         return {
             "id": cur.lastrowid,
             "channel_id": channel_id,
@@ -130,24 +144,25 @@ class Database:
         }
 
     async def _trim_messages(self, channel_id):
-        cur = await self._conn.execute("SELECT COUNT(*) AS c FROM messages WHERE channel_id = ?", (channel_id,))
+        cur = await self.conn.execute("SELECT COUNT(*) AS c FROM messages WHERE channel_id = ?", (channel_id,))
         row = await cur.fetchone()
+        assert row is not None
         excess = row["c"] - config.MAX_MESSAGES_PER_CHANNEL
         if excess > 0:
-            await self._conn.execute(
+            await self.conn.execute(
                 "DELETE FROM messages WHERE id IN (SELECT id FROM messages WHERE channel_id = ? ORDER BY id ASC LIMIT ?)",
                 (channel_id, excess),
             )
 
     async def recent_messages(self, channel_id, limit=None):
         limit = limit or config.HISTORY_LIMIT
-        cur = await self._conn.execute(
+        cur = await self.conn.execute(
             "SELECT m.id, m.channel_id, m.sender_id, m.text, m.created_at, u.username FROM messages m "
             "JOIN users u ON u.id = m.sender_id WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?",
             (channel_id, limit),
         )
         rows = await cur.fetchall()
-        return [dict(r) for r in reversed(rows)]
+        return [dict(r) for r in reversed(list(rows))]
 
 
 db = Database()

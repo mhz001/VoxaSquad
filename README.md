@@ -55,7 +55,22 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 # dist\VoxaSquad.Client.exe — единственный файл для клиента
 ```
 
-Тесты сервера:
+## Разработка: LSP (подсветка/типы)
+
+**Python-сервер** — pyright:
+- Установлен в `server/.venv` (`pip install pyright`); конфиг в корне репо (`pyrightconfig.json`)
+- Запуск из корня репо: `server/.venv/Scripts/pyright` (Windows) или `server/.venv/bin/pyright` (Linux)
+- VS Code: расширение `ms-python.pyright` (см. `.vscode/extensions.json`) — pyright подхватывает
+  `pyrightconfig.json` автоматически
+
+**C# клиент** — OmniSharp (идёт с расширением `ms-dotnettools.csharp`):
+- Подсветка/автодополнение/переход по определению в VS Code
+- Для строгих проверок перед коммитом: `dotnet build src/client/VoxaSquad.Client`
+
+**VS Code**: `File → Reopen Folder` или `Ctrl+Shift+P → "Extensions: Show Recommended Extensions"` —
+рекомендованные расширения появятся автоматически.
+
+## Тесты сервера:
 ```bash
 cd server
 .venv/bin/python tests/test_server.py

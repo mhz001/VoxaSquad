@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "ms-python.python",
+    "ms-python.pyright",
+    "ms-python.black-formatter",
+    "ms-dotnettools.csharp",
+    "mhutchie.git-graph"
+  ]
+}

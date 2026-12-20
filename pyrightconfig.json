@@ -1,0 +1,12 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.12",
+  "venvPath": "server",
+  "venv": ".venv",
+  "include": ["server/app", "server/tests"],
+  "exclude": ["server/.venv", "**/__pycache__", "**/node_modules", "dist"],
+  "reportMissingImports": true,
+  "reportOptionalMemberAccess": true,
+  "reportOptionalSubscript": true,
+  "reportOptionalContextManager": true
+}
