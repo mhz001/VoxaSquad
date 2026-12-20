@@ -75,6 +75,25 @@ async def main():
             r = await s.post(f"{BASE}/login", json={"username": "bob_test", "password": "wrongwrong"})
             assert r.status == 401
 
+            # -- join without password (guest flow) --
+            r = await s.post(f"{BASE}/join", json={"username": "dave_join"})
+            dave = await r.json()
+            assert r.status == 201 and dave["role"] == "guest", (r.status, dave)
+
+            # re-join an existing guest is idempotent (no password needed)
+            r = await s.post(f"{BASE}/join", json={"username": "dave_join"})
+            assert r.status == 200, (r.status, await r.json())
+
+            # admin cannot join without a password
+            r = await s.post(f"{BASE}/join", json={"username": "alice_test"})
+            assert r.status == 409, (r.status, await r.json())
+
+            # admin token outlives normal tokens (7 days vs 24h)
+            import jwt as _jwt
+            admin_payload = _jwt.decode(alice_token, "dev-secret-change-me", algorithms=["HS256"])
+            _hours = (admin_payload["exp"] - admin_payload["iat"]) / 3600
+            assert _hours >= 160, (_hours, admin_payload)
+
             # channels seeded
             r = await s.get(f"{BASE}/channels", headers={"Authorization": f"Bearer {alice_token}"})
             channels = (await r.json())["channels"]

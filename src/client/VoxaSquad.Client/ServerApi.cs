@@ -41,6 +41,15 @@ public static class ServerApi
         return res;
     }
 
+    public static async Task<LoginResult> JoinAsync(string addr, string username, CancellationToken ct = default)
+    {
+        using var http = new HttpClient();
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/join"), new { username }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty join response");
+    }
+
     public static async Task<LoginResult> LoginAsync(string addr, string username, string password, CancellationToken ct = default)
     {
         using var http = new HttpClient();

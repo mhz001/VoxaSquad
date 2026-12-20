@@ -22,7 +22,7 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
 
 
-def create_token(user_id: int, username: str, role: str) -> str:
+def create_token(user_id: int, username: str, role: str, expire_hours: int | None = None) -> str:
     now = int(time.time())
     return jwt.encode(
         {
@@ -30,7 +30,7 @@ def create_token(user_id: int, username: str, role: str) -> str:
             "username": username,
             "role": role,
             "iat": now,
-            "exp": now + config.JWT_EXPIRE_HOURS * 3600,
+            "exp": now + (expire_hours if expire_hours is not None else config.JWT_EXPIRE_HOURS) * 3600,
         },
         config.JWT_SECRET,
         algorithm=config.JWT_ALGORITHM,

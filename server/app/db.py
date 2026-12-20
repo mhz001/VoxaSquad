@@ -64,6 +64,10 @@ class Database:
         await self._conn.commit()
         return await self.get_user_by_id(cur.lastrowid)
 
+    async def create_guest_user(self, username):
+        # No password — guest accounts are joined, not authenticated.
+        return await self.create_user(username, "", role="guest")
+
     async def get_user_by_username(self, username):
         cur = await self._conn.execute(
             "SELECT * FROM users WHERE username = ?", (username,)

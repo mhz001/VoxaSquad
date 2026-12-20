@@ -9,3 +9,9 @@ obj/
 dist/
 settings.json
 *.nupkg
+
+# stray logs
+nohup.log
+nohup.err
+proc.log
+proc.err
