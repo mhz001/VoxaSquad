@@ -1,0 +1,15 @@
+{
+  "python.defaultInterpreterPath": "server/.venv/Scripts/python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.typeCheckingMode": "standard",
+  "python.analysis.extraPaths": ["server"],
+  "python.analysis.useLibraryCodeForTypes": true,
+  "omnisharp.enable": true,
+  "omnisharp.useModernNet": "latest",
+  "[python]": {
+    "editor.defaultFormatter": "ms-python.black-formatter"
+  },
+  "[csharp]": {
+    "editor.defaultFormatter": "ms-dotnettools.csharp"
+  }
+}

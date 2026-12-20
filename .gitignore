@@ -7,7 +7,8 @@ __pycache__/
 bin/
 obj/
 dist/
-settings.json
+# client local settings (saved next to exe)
+/src/client/VoxaSquad.Client/settings.json
 *.nupkg
 
 # stray logs
