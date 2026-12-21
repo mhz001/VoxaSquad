@@ -28,6 +28,7 @@ public sealed class MainForm : Form
     private Button btnRegister = null!;
     private Label lblIdentity = null!;
     private ListBox lstChannels = null!;
+    private Label lblChannelTitle = null!;
     private RichTextBox rtbChat = null!;
     private TextBox txtMsg = null!;
     private Button btnSend = null!;
@@ -54,15 +55,21 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9.5f);
 
-        // header
-        var header = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Color.FromArgb(33, 37, 41) };
-        var headerServerLabel = new Label { Text = "Сервер:", Dock = DockStyle.Left, Width = 65, ForeColor = Color.Gainsboro, AutoSize = true, Padding = new Padding(6, 9, 0, 0), Font = new Font("Segoe UI", 9f) };
-        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(6, 6, 6, 6) };
-        lblHeaderStatus = new Label { Dock = DockStyle.Right, AutoSize = true, ForeColor = Color.Gainsboro, Padding = new Padding(0, 10, 8, 0) };
+        // header (TableLayoutPanel — стабильная раскладка, без наездов Dock-стека)
+        var header = new TableLayoutPanel {
+            Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(33, 37, 41),
+            ColumnCount = 3, RowCount = 1, Margin = new Padding(0), Padding = new Padding(0),
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var headerServerLabel = new Label { Text = "Сервер:", ForeColor = Color.Gainsboro, AutoSize = true, Margin = new Padding(8, 12, 4, 0), Font = new Font("Segoe UI", 9f) };
+        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(0, 6, 6, 6) };
+        lblHeaderStatus = new Label { AutoSize = true, ForeColor = Color.Gainsboro, Margin = new Padding(0, 12, 10, 0), TextAlign = ContentAlignment.MiddleLeft };
         lblHeaderStatus.Text = "Не подключено";
-        header.Controls.Add(headerServerLabel);
-        header.Controls.Add(txtServer);
-        header.Controls.Add(lblHeaderStatus);
+        header.Controls.Add(headerServerLabel, 0, 0);
+        header.Controls.Add(txtServer, 1, 0);
+        header.Controls.Add(lblHeaderStatus, 2, 0);
         Controls.Add(header);
 
         // auth panel
@@ -116,6 +123,13 @@ public sealed class MainForm : Form
         // main content area (right/center)
         var main = new Panel { Dock = DockStyle.Fill };
 
+        // channel title bar (видимый индикатор текущего канала)
+        lblChannelTitle = new Label {
+            Dock = DockStyle.Top, Height = 30, Text = "Канал: —",
+            ForeColor = Color.FromArgb(230, 230, 230), BackColor = Color.FromArgb(45, 49, 54),
+            Font = new Font("Segoe UI", 10f, FontStyle.Bold), Padding = new Padding(10, 7, 0, 0),
+        };
+
         // chat window
         rtbChat = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 11f), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230), WordWrap = true };
 
@@ -141,6 +155,7 @@ public sealed class MainForm : Form
         bottom.Controls.Add(voiceRow);
 
         main.Controls.Add(rtbChat);
+        main.Controls.Add(lblChannelTitle);
         main.Controls.Add(bottom);
 
         Controls.Add(main); // fill last
@@ -243,6 +258,7 @@ public sealed class MainForm : Form
     private void OnDisconnected()
     {
         SetHeaderStatus("Отключено");
+        BeginInvoke(() => lblChannelTitle.Text = "Канал: —");
         _voiceJoined = false;
         btnVoice.Text = "🎤 Присоединиться к голосу";
         lblVoiceState.Text = "Голос: вы не в канале";
@@ -310,6 +326,7 @@ public sealed class MainForm : Form
             case "joined":
                 BeginInvoke(() => {
                     if (msg.TryGetProperty("name", out var chName)) _currentChannelName = chName.GetString() ?? "";
+                    lblChannelTitle.Text = $"Канал: {_currentChannelName}";
                     if (msg.TryGetProperty("history", out var history))
                     {
                         rtbChat.Clear();
@@ -324,7 +341,11 @@ public sealed class MainForm : Form
                     var name = msg.GetProperty("name").GetString() ?? "";
                     for (int i = 0; i < _channels.Count; i++)
                         if (_channels[i].Id == id) _channels[i] = _channels[i] with { Name = name };
-                    if (_currentChannelId == id) _currentChannelName = name;
+                    if (_currentChannelId == id)
+                    {
+                        _currentChannelName = name;
+                        lblChannelTitle.Text = $"Канал: {name}";
+                    }
                     RenderChannelList();
                 });
                 break;
@@ -378,18 +399,32 @@ public sealed class MainForm : Form
 
     private void RenderChannelList()
     {
+        var keepId = _currentChannelId;
         lstChannels.Items.Clear();
         foreach (var c in _channels)
             lstChannels.Items.Add(new ChannelItem(c.Id, c.Name));
-        if (lstChannels.Items.Count > 0 && lstChannels.SelectedIndex < 0)
-            lstChannels.SelectedIndex = 0;
+
+        // сохраняем выбор по id (иначе после переименования клиент прыгает на канал №1)
+        int target = -1;
+        for (int i = 0; i < lstChannels.Items.Count; i++)
+            if (((ChannelItem)lstChannels.Items[i]).Id == keepId) { target = i; break; }
+        if (target >= 0)
+        {
+            if (lstChannels.SelectedIndex != target) lstChannels.SelectedIndex = target; // триггерит join
+        }
+        else if (lstChannels.Items.Count > 0 && _currentChannelId == 0)
+        {
+            lstChannels.SelectedIndex = 0; // первый заход — автоjoin первого канала
+        }
     }
 
     private async Task OnChannelSelected()
     {
-        if (!_ws.IsConnected || lstChannels.SelectedItem is not ChannelItem item) return;
+        if (lstChannels.SelectedItem is not ChannelItem item) return;
         _currentChannelId = item.Id;
         _currentChannelName = item.Name;
+        BeginInvoke(() => lblChannelTitle.Text = $"Канал: {_currentChannelName}");
+        if (!_ws.IsConnected) return;
         await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
     }
 
