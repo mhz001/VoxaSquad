@@ -46,6 +46,7 @@ class Database:
         assert conn is not None
         conn.row_factory = aiosqlite.Row
         await conn.executescript(SCHEMA)
+        await self._migrate()
         await self._seed_default_channels()
         await self.conn.commit()
 
@@ -53,6 +54,15 @@ class Database:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+    async def _migrate(self):
+        """Add columns introduced after the initial schema."""
+        cur = await self.conn.execute("PRAGMA table_info(users)")
+        cols = {row["name"] for row in await cur.fetchall()}
+        if "protected" not in cols:
+            await self.conn.execute(
+                "ALTER TABLE users ADD COLUMN protected INTEGER NOT NULL DEFAULT 0"
+            )
 
     async def _seed_default_channels(self):
         cur = await self.conn.execute("SELECT COUNT(*) AS c FROM channels")
@@ -66,10 +76,10 @@ class Database:
                 )
 
     # -- users --
-    async def create_user(self, username, password_hash, role="guest"):
+    async def create_user(self, username, password_hash, role="guest", protected=False):
         cur = await self.conn.execute(
-            "INSERT INTO users(username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
-            (username, password_hash, role, time.time()),
+            "INSERT INTO users(username, password_hash, role, created_at, protected) VALUES (?, ?, ?, ?, ?)",
+            (username, password_hash, role, time.time(), int(protected)),
         )
         await self.conn.commit()
         row = await self.get_user_by_id(cur.lastrowid)
@@ -99,7 +109,8 @@ class Database:
 
     async def promote_user(self, username):
         row = await self.get_user_by_username(username)
-        if row is None or row["role"] != "guest":
+        # Protected accounts (e.g. the root Admin) are never modified here.
+        if row is None or row["role"] != "guest" or row["protected"]:
             return None
         await self.conn.execute("UPDATE users SET role = 'member' WHERE id = ?", (row["id"],))
         await self.conn.commit()
