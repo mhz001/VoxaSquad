@@ -30,6 +30,9 @@ public sealed class MainForm : Form
     private bool _autoConnectStarted = false;
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
+    private ListBox lstUsers = null!;
+    private readonly Dictionary<int, List<(string Username, string Role)>> _channelUsers = new();
+    private List<(string Username, string Role, int ChannelId)>? _allOnline;
     private Label lblIdentity = null!;
     private ListBox lstChannels = null!;
     private Label lblChannelTitle = null!;
@@ -64,11 +67,12 @@ public sealed class MainForm : Form
         // Root layout: единый TableLayoutPanel вместо Dock-стеков формы —
         // детерминированные ячейки, никаких перекрытий (Dock-стек ломал main).
         _rootLayout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5,
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 5,
             Margin = new Padding(0), Padding = new Padding(0),
         };
         _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
         _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180f));
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));   // header
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));   // auth
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // list | main
@@ -90,7 +94,7 @@ public sealed class MainForm : Form
         header.Controls.Add(headerServerLabel, 0, 0);
         header.Controls.Add(txtServer, 1, 0);
         header.Controls.Add(lblHeaderStatus, 2, 0);
-        _rootLayout.SetColumnSpan(header, 2);
+        _rootLayout.SetColumnSpan(header, 3);
         _rootLayout.Controls.Add(header, 0, 0);
 
         // auth panel
@@ -110,7 +114,7 @@ public sealed class MainForm : Form
         authPanel.Controls.Add(btnLogin);
         authPanel.Controls.Add(txtPassword);
         authPanel.Controls.Add(txtUsername);
-        _rootLayout.SetColumnSpan(authPanel, 2);
+        _rootLayout.SetColumnSpan(authPanel, 3);
         _rootLayout.Controls.Add(authPanel, 0, 1);
 
         // channels (left)
@@ -143,12 +147,12 @@ public sealed class MainForm : Form
         adminMain.Controls.Add(txtRenameName, 0, 1);
         adminMain.Controls.Add(btnRename, 2, 1);
         grpAdmin.Controls.Add(adminMain);
-        _rootLayout.SetColumnSpan(grpAdmin, 2);
+        _rootLayout.SetColumnSpan(grpAdmin, 3);
         _rootLayout.Controls.Add(grpAdmin, 0, 3);
 
         // status bar (bottom-most)
         lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
-        _rootLayout.SetColumnSpan(lblStatusBar, 2);
+        _rootLayout.SetColumnSpan(lblStatusBar, 3);
         _rootLayout.Controls.Add(lblStatusBar, 0, 4);
 
         // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
@@ -213,7 +217,13 @@ public sealed class MainForm : Form
         main.Controls.Add(rtbChat, 0, 1);
         main.Controls.Add(bottom, 0, 2);
 
+        // participants (right column): channel members; admin sees everyone online
+        var usersPanel = new GroupBox { Text = "Участники", Dock = DockStyle.Fill };
+        lstUsers = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+        usersPanel.Controls.Add(lstUsers);
+
         _rootLayout.Controls.Add(main, 1, 2);
+        _rootLayout.Controls.Add(usersPanel, 2, 2);
         Controls.Add(_rootLayout);
     }
 
@@ -292,6 +302,9 @@ public sealed class MainForm : Form
         _settings.ApiToken = "";
         _settings.RefreshToken = "";
         _settings.Save();
+        _channelUsers.Clear();
+        _allOnline = null;
+        lstUsers.Items.Clear();
         _token = "";
         _role = "";
         _currentChannelId = 0;
@@ -427,6 +440,9 @@ public sealed class MainForm : Form
                 BeginInvoke(() => {
                     if (msg.TryGetProperty("name", out var chName)) _currentChannelName = chName.GetString() ?? "";
                     lblChannelTitle.Text = $"Канал: {_currentChannelName}";
+                    if (msg.TryGetProperty("users", out var jusers))
+                        _channelUsers[msg.GetProperty("channel_id").GetInt32()] = ParseUsers(jusers);
+                    RenderUsers();
                     if (msg.TryGetProperty("history", out var history))
                     {
                         rtbChat.Clear();
@@ -451,6 +467,20 @@ public sealed class MainForm : Form
                     }
                     RenderChannelList();
                 });
+                break;
+            case "presence":
+                if (msg.TryGetProperty("channel_id", out var pid) && msg.TryGetProperty("users", out var pusers))
+                {
+                    _channelUsers[pid.GetInt32()] = ParseUsers(pusers);
+                    BeginInvoke(() => RenderUsers());
+                }
+                break;
+            case "presence_all":
+                if (msg.TryGetProperty("users", out var ausers))
+                {
+                    _allOnline = ParseAll(ausers);
+                    BeginInvoke(() => RenderUsers());
+                }
                 break;
             case "chat":
                 BeginInvoke(() => AppendChatLine(msg));
@@ -555,7 +585,7 @@ public sealed class MainForm : Form
         if (lstChannels.SelectedItem is not ChannelItem item) return;
         _currentChannelId = item.Id;
         _currentChannelName = item.Name;
-        BeginInvoke(() => lblChannelTitle.Text = $"Канал: {_currentChannelName}");
+        BeginInvoke(() => { lblChannelTitle.Text = $"Канал: {_currentChannelName}"; RenderUsers(); });
         if (!_ws.IsConnected)
         {
             SetStatusBar("Нет соединения с сервером — канал не загружен");
@@ -729,6 +759,47 @@ public sealed class MainForm : Form
         _ws.Disconnect();
         _settings.Save();
         base.OnFormClosing(e);
+    }
+
+    private static List<(string Username, string Role)> ParseUsers(JsonElement arr)
+    {
+        var list = new List<(string, string)>();
+        foreach (var e in arr.EnumerateArray())
+            list.Add((e.GetProperty("username").GetString() ?? "", e.GetProperty("role").GetString() ?? ""));
+        return list;
+    }
+
+    private static List<(string Username, string Role, int ChannelId)> ParseAll(JsonElement arr)
+    {
+        var list = new List<(string, string, int)>();
+        foreach (var e in arr.EnumerateArray())
+        {
+            int cid = 0;
+            if (e.TryGetProperty("channel_id", out var c) && c.ValueKind != JsonValueKind.Null) cid = c.GetInt32();
+            list.Add((e.GetProperty("username").GetString() ?? "", e.GetProperty("role").GetString() ?? "", cid));
+        }
+        return list;
+    }
+
+    /// <summary>Member view: participants of the current channel. Admin view: everyone online + their channel.</summary>
+    private void RenderUsers()
+    {
+        lstUsers.Items.Clear();
+        if (_role == "admin" && _allOnline != null)
+        {
+            foreach (var (uname, role, cid) in _allOnline)
+                lstUsers.Items.Add(cid == 0 ? $"{uname} ({role}) — вне канала" : $"{uname} ({role}) — {ChannelName(cid)}");
+        }
+        else if (_currentChannelId > 0 && _channelUsers.TryGetValue(_currentChannelId, out var us))
+        {
+            foreach (var (uname, role) in us) lstUsers.Items.Add($"{uname} ({role})");
+        }
+    }
+
+    private string ChannelName(int id)
+    {
+        foreach (var c in _channels) if (c.Id == id) return c.Name;
+        return "?";
     }
 
     private sealed record ChannelItem(int Id, string Name)

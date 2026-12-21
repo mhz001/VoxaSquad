@@ -57,6 +57,47 @@ async def broadcast_binary(channel_id, sender_ws, payload):
                 await ws.close()
 
 
+def _channel_users(channel_id):
+    """Participants currently in a channel (text+voice share the same WS)."""
+    return [
+        {"username": st["user"]["username"], "role": st["user"]["role"]}
+        for st in connections.values()
+        if st["channel_id"] == channel_id
+    ]
+
+
+def _all_online():
+    return [
+        {
+            "username": st["user"]["username"],
+            "role": st["user"]["role"],
+            "channel_id": st["channel_id"],
+        }
+        for st in connections.values()
+    ]
+
+
+async def broadcast_presence(channel_ids):
+    """Push updated participant lists: per-channel to members, full online list to admins."""
+    for cid in channel_ids:
+        if cid is None:
+            continue
+        msg = {"type": "presence", "channel_id": cid, "users": _channel_users(cid)}
+        for ws, st in list(connections.items()):
+            if st["channel_id"] == cid and not ws.closed:
+                try:
+                    await send_json(ws, msg)
+                except Exception:
+                    pass
+    all_msg = {"type": "presence_all", "users": _all_online()}
+    for ws, st in list(connections.items()):
+        if st["user"]["role"] == "admin" and not ws.closed:
+            try:
+                await send_json(ws, all_msg)
+            except Exception:
+                pass
+
+
 async def ws_handler(request):
     token = request.query.get("token", "")
     user = await _user_for_token(token)
@@ -79,7 +120,10 @@ async def ws_handler(request):
             elif msg.type == WSMsgType.CLOSE or msg.type == WSMsgType.CLOSED:
                 break
     finally:
-        connections.pop(ws, None)
+        state = connections.pop(ws, None)
+        cid = state["channel_id"] if state else None
+        if cid is not None:
+            await broadcast_presence({cid})
 
     return ws
 
@@ -99,6 +143,7 @@ async def _handle_text_message(ws, user, data):
         if channel is None:
             await send_json(ws, {"type": "error", "error": "channel not found"})
             return
+        old_channel_id = connections[ws]["channel_id"]
         connections[ws]["channel_id"] = channel_id
         history = await db_module.db.recent_messages(channel_id)
         await send_json(ws, {
@@ -106,7 +151,10 @@ async def _handle_text_message(ws, user, data):
             "channel_id": channel_id,
             "name": channel["name"],
             "history": history,
+            "users": _channel_users(channel_id),
         })
+        affected = {old_channel_id, channel_id} - {None}
+        await broadcast_presence(affected)
         return
 
     if mtype == "chat":

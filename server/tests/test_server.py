@@ -154,6 +154,21 @@ async def main():
                             msg = json.loads(await ws.receive_str())
                             assert msg["type"] == "joined" and msg["channel_id"] == cid, msg
                             assert msg["name"] == "Тестовый канал"
+                            last_joined = msg
+
+                        # presence: последний вошедший видит всех участников в `joined.users`
+                        assert len(last_joined["users"]) == 3, last_joined
+
+                        # presence broadcast: alice получает обновлённый список канала
+                        # (первые снапшоты — меньшие; нас интересует финальный с 3 участниками)
+                        found_presence = False
+                        for _ in range(10):
+                            m = await wsa.receive_json()
+                            if isinstance(m, dict) and m.get("type") == "presence" and m.get("channel_id") == cid:
+                                if len(m["users"]) == 3:
+                                    found_presence = True
+                                    break
+                        assert found_presence, "alice did not receive presence with all participants"
 
                         # carol is in a channel; alice renames the channel via HTTP
                         r2 = await s.post(
