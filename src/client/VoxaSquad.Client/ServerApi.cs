@@ -6,13 +6,14 @@ namespace VoxaSquad.Client;
 
 public static class ServerApi
 {
-    public record UserInfo(int Id, string Username, string Role);
+    public record UserInfo(int Id, string Username, string Role, int Protected = 0);
     public record LoginResult(
         string Token,
         [property: JsonPropertyName("refresh_token")] string RefreshToken,
         string Username,
         string Role,
-        int Id);
+        int Id,
+        int Protected = 0);
     public record Channel(int Id, string Name);
 
     private static JsonSerializerOptions JsonOpts => new()
@@ -95,6 +96,22 @@ public static class ServerApi
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<Channel>(JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty rename response");
+    }
+
+    public static async Task<UserInfo> SetRoleAsync(string addr, string token, string targetUsername, string role, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/admin/set-role"), new { username = targetUsername, role }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<UserInfo>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty set-role response");
+    }
+
+    public static async Task DeleteChannelAsync(string addr, string token, int channelId, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/admin/delete-channel"), new { channel_id = channelId }, ct);
+        res.EnsureSuccessStatusCode();
     }
 
     private record ChannelsResponse(List<Channel> Channels);

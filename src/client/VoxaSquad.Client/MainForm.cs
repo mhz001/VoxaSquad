@@ -33,8 +33,8 @@ public sealed class MainForm : Form
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
     private ListBox lstUsers = null!;
-    private readonly Dictionary<int, List<(string Username, string Role)>> _channelUsers = new();
-    private List<(string Username, string Role, int ChannelId)>? _allOnline;
+    private readonly Dictionary<int, List<(string Username, string Role, int Protected)>> _channelUsers = new();
+    private List<(string Username, string Role, int Protected, int ChannelId)>? _allOnline;
     private Label lblIdentity = null!;
     private ListBox lstChannels = null!;
     private Label lblChannelTitle = null!;
@@ -45,11 +45,9 @@ public sealed class MainForm : Form
     private Label lblVoiceState = null!;
     private ProgressBar pbrMic = null!;
     private DateTime _lastLevelUi = DateTime.MinValue;
-    private GroupBox grpAdmin = null!;
-    private TextBox txtPromoteTarget = null!;
-    private Button btnPromote = null!;
-    private TextBox txtRenameName = null!;
-    private Button btnRename = null!;
+    private bool _actorProtected = false;   // actor is the owner (protected root Admin)
+    private int _ctxChannelId = 0;          // channel under right-click context menu
+    private readonly List<(string Username, string Role, int Protected)> _userEntries = new();
     private Label lblStatusBar = null!;
 
     public MainForm()
@@ -69,7 +67,7 @@ public sealed class MainForm : Form
         // Root layout: единый TableLayoutPanel вместо Dock-стеков формы —
         // детерминированные ячейки, никаких перекрытий (Dock-стек ломал main).
         _rootLayout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 5,
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 4,
             Margin = new Padding(0), Padding = new Padding(0),
         };
         _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
@@ -77,8 +75,7 @@ public sealed class MainForm : Form
         _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180f));
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));   // header
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));   // auth
-        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // list | main
-        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0f));    // admin (0 пока не админ)
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // list | main | users
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));   // status
 
         // header (TableLayoutPanel — стабильная раскладка, без наездов Dock-стека)
@@ -122,40 +119,13 @@ public sealed class MainForm : Form
         // channels (left)
         lstChannels = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
         lstChannels.SelectedIndexChanged += async (_, _) => await OnChannelSelected();
+        lstChannels.MouseUp += OnChannelMouseUp;
         _rootLayout.Controls.Add(lstChannels, 0, 2);
-
-        // admin panel (bottom)
-        grpAdmin = new GroupBox { Text = "Админ", Dock = DockStyle.Fill, Visible = false, Padding = new Padding(8) };
-        txtPromoteTarget = new TextBox { Text = "", Dock = DockStyle.Fill, PlaceholderText = "имя гостя" };
-        btnPromote = new Button { Text = "Повысить", Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        btnPromote.Click += async (_, _) => await PromoteTarget();
-
-        txtRenameName = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "новое имя канала" };
-        btnRename = new Button { Text = "Переименовать", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat };
-        btnRename.Click += async (_, _) => await RenameChannel();
-
-        // TableLayoutPanel — детерминированная раскладка (Dock-стеки внутри Panel ломались)
-        var adminMain = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2,
-            Margin = new Padding(0), Padding = new Padding(6, 14, 6, 6),
-        };
-        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170f));
-        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120f));
-        adminMain.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
-        adminMain.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
-        adminMain.Controls.Add(txtPromoteTarget, 0, 0);
-        adminMain.Controls.Add(btnPromote, 2, 0);
-        adminMain.Controls.Add(txtRenameName, 0, 1);
-        adminMain.Controls.Add(btnRename, 2, 1);
-        grpAdmin.Controls.Add(adminMain);
-        _rootLayout.SetColumnSpan(grpAdmin, 3);
-        _rootLayout.Controls.Add(grpAdmin, 0, 3);
 
         // status bar (bottom-most)
         lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
         _rootLayout.SetColumnSpan(lblStatusBar, 3);
-        _rootLayout.Controls.Add(lblStatusBar, 0, 4);
+        _rootLayout.Controls.Add(lblStatusBar, 0, 3);
 
         // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
         var main = new TableLayoutPanel {
@@ -239,6 +209,7 @@ public sealed class MainForm : Form
         // participants (right column): channel members; admin sees everyone online
         var usersPanel = new GroupBox { Text = "Участники", Dock = DockStyle.Fill };
         lstUsers = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+        lstUsers.MouseUp += OnUserMouseUp;
         usersPanel.Controls.Add(lstUsers);
 
         _rootLayout.Controls.Add(main, 1, 2);
@@ -281,7 +252,7 @@ public sealed class MainForm : Form
             _settings.RefreshToken = login.RefreshToken; // ротация
             _settings.Username = login.Username;
             _settings.Save();
-            ApplySession(login.Token, login.Role);
+            ApplySession(login.Token, login.Role, login.Protected == 1);
             await ConnectWs();
         }
         catch (Exception ex)
@@ -295,13 +266,12 @@ public sealed class MainForm : Form
     }
 
     /// <summary>Применяет сессию: роль берётся только с сервера, в настройках её нет.</summary>
-    private void ApplySession(string token, string role)
+    private void ApplySession(string token, string role, bool actorProtected)
     {
         _token = token;
         _role = role;
+        _actorProtected = actorProtected;
         lblIdentity.Text = $"{_settings.Username} ({role})";
-        grpAdmin.Visible = role == "admin";
-        _rootLayout.RowStyles[3].Height = role == "admin" ? 104f : 0f;
         SetAuthVisible(false);
     }
 
@@ -334,8 +304,6 @@ public sealed class MainForm : Form
         _voiceJoined = false;
         _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
         lblIdentity.Text = "";
-        grpAdmin.Visible = false;
-        _rootLayout.RowStyles[3].Height = 0f;
         lblChannelTitle.Text = "Канал: —";
         rtbChat.Clear();
         pbrMic.Value = 0;
@@ -353,7 +321,7 @@ public sealed class MainForm : Form
         {
             var user = await ServerApi.GetMeAsync(_settings.ServerAddress, _token);
             _settings.Username = user.Username;
-            ApplySession(_token, user.Role);
+            ApplySession(_token, user.Role, user.Protected == 1);
             await ConnectWs();
         }
         catch (Exception ex)
@@ -443,11 +411,9 @@ public sealed class MainForm : Form
                 if (msg.TryGetProperty("user", out var u))
                 {
                     _role = u.GetProperty("role").GetString() ?? "";
+                    _actorProtected = u.TryGetProperty("protected", out var pr) && pr.GetInt32() == 1;
                     var uname = u.GetProperty("username").GetString() ?? "";
-                    BeginInvoke(() => {
-                        lblIdentity.Text = $"{uname} ({_role})";
-                        grpAdmin.Visible = _role == "admin";
-                    });
+                    BeginInvoke(() => lblIdentity.Text = $"{uname} ({_role})");
                 }
                 if (msg.TryGetProperty("channels", out var chans))
                 {
@@ -502,6 +468,21 @@ public sealed class MainForm : Form
                     _allOnline = ParseAll(ausers);
                     BeginInvoke(() => RenderUsers());
                 }
+                break;
+            case "channel_deleted":
+                int did = msg.GetProperty("channel_id").GetInt32();
+                _channels.RemoveAll(c => c.Id == did);
+                _channelUsers.Remove(did);
+                BeginInvoke(async () =>
+                {
+                    if (_currentChannelId == did)
+                    {
+                        _currentChannelId = 0;
+                        rtbChat.Clear();
+                    }
+                    RenderChannelList();
+                    await EnsureJoined();
+                });
                 break;
             case "chat":
                 BeginInvoke(() => AppendChatLine(msg));
@@ -768,7 +749,7 @@ public sealed class MainForm : Form
             _settings.RefreshToken = login.RefreshToken;
             _settings.Save();
 
-            ApplySession(login.Token, login.Role);
+            ApplySession(login.Token, login.Role, login.Protected == 1);
             txtPassword.Clear();
             _autoReconnect = false;
             _reconnectAttempts = 0;
@@ -777,41 +758,6 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             SetHeaderStatus($"Ошибка: {ex.Message}");
-        }
-    }
-
-    private async Task PromoteTarget()
-    {
-        var target = txtPromoteTarget.Text.Trim();
-        if (target.Length == 0) { SetStatusBar("Введите имя пользователя для повышения"); return; }
-        try
-        {
-            var user = await ServerApi.PromoteAsync(_settings.ServerAddress, _token, target);
-            SetStatusBar($"{user.Username} → {user.Role}");
-        }
-        catch (Exception ex)
-        {
-            SetStatusBar($"Ошибка повышения: {ex.Message}");
-        }
-    }
-
-    private async Task RenameChannel()
-    {
-        var newName = txtRenameName.Text.Trim();
-        if (newName.Length == 0 || _currentChannelId == 0) { SetStatusBar("Введите новое имя и выберите канал"); return; }
-        try
-        {
-            var channel = await ServerApi.RenameChannelAsync(_settings.ServerAddress, _token, _currentChannelId, newName);
-            for (int i = 0; i < _channels.Count; i++)
-                if (_channels[i].Id == channel.Id) _channels[i] = channel;
-            _currentChannelName = channel.Name;
-            RenderChannelList();
-            txtRenameName.Clear();
-            SetStatusBar($"Канал переименован: {channel.Name}");
-        }
-        catch (Exception ex)
-        {
-            SetStatusBar($"Ошибка переименования: {ex.Message}");
         }
     }
 
@@ -828,22 +774,31 @@ public sealed class MainForm : Form
         base.OnFormClosing(e);
     }
 
-    private static List<(string Username, string Role)> ParseUsers(JsonElement arr)
+    private static List<(string Username, string Role, int Protected)> ParseUsers(JsonElement arr)
     {
-        var list = new List<(string, string)>();
+        var list = new List<(string, string, int)>();
         foreach (var e in arr.EnumerateArray())
-            list.Add((e.GetProperty("username").GetString() ?? "", e.GetProperty("role").GetString() ?? ""));
+            list.Add((
+                e.GetProperty("username").GetString() ?? "",
+                e.GetProperty("role").GetString() ?? "",
+                e.TryGetProperty("protected", out var pr) ? pr.GetInt32() : 0
+            ));
         return list;
     }
 
-    private static List<(string Username, string Role, int ChannelId)> ParseAll(JsonElement arr)
+    private static List<(string Username, string Role, int Protected, int ChannelId)> ParseAll(JsonElement arr)
     {
-        var list = new List<(string, string, int)>();
+        var list = new List<(string, string, int, int)>();
         foreach (var e in arr.EnumerateArray())
         {
             int cid = 0;
             if (e.TryGetProperty("channel_id", out var c) && c.ValueKind != JsonValueKind.Null) cid = c.GetInt32();
-            list.Add((e.GetProperty("username").GetString() ?? "", e.GetProperty("role").GetString() ?? "", cid));
+            list.Add((
+                e.GetProperty("username").GetString() ?? "",
+                e.GetProperty("role").GetString() ?? "",
+                e.TryGetProperty("protected", out var pr) ? pr.GetInt32() : 0,
+                cid
+            ));
         }
         return list;
     }
@@ -852,14 +807,132 @@ public sealed class MainForm : Form
     private void RenderUsers()
     {
         lstUsers.Items.Clear();
+        _userEntries.Clear();
         if (_role == "admin" && _allOnline != null)
         {
-            foreach (var (uname, role, cid) in _allOnline)
+            foreach (var (uname, role, prot, cid) in _allOnline)
+            {
                 lstUsers.Items.Add(cid == 0 ? $"{uname} ({role}) — вне канала" : $"{uname} ({role}) — {ChannelName(cid)}");
+                _userEntries.Add((uname, role, prot));
+            }
         }
         else if (_currentChannelId > 0 && _channelUsers.TryGetValue(_currentChannelId, out var us))
         {
-            foreach (var (uname, role) in us) lstUsers.Items.Add($"{uname} ({role})");
+            foreach (var (uname, role, prot) in us)
+            {
+                lstUsers.Items.Add($"{uname} ({role})");
+                _userEntries.Add((uname, role, prot));
+            }
+        }
+    }
+
+    // ---- context menus: channels (rename/delete) and users (promote/demote) ----
+
+    private void OnChannelMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Right) return;
+        int idx = lstChannels.IndexFromPoint(e.Location);
+        if (idx < 0 || idx >= _channels.Count) return;
+        _ctxChannelId = _channels[idx].Id;
+
+        var menu = new ContextMenuStrip();
+        if (_role == "admin")
+        {
+            var rename = new ToolStripMenuItem("Переименовать канал…");
+            rename.Click += async (_, _) => await RenameViaMenu();
+            menu.Items.Add(rename);
+
+            var del = new ToolStripMenuItem("Удалить канал");
+            // первый канал и последний оставшийся — не удаляемые
+            del.Enabled = _ctxChannelId != 1 && _channels.Count > 1;
+            del.Click += async (_, _) => await DeleteChannelViaMenu();
+            menu.Items.Add(del);
+        }
+        if (menu.Items.Count == 0) return;
+        menu.Show(lstChannels, e.Location);
+    }
+
+    private async Task RenameViaMenu()
+    {
+        var current = "";
+        foreach (var c in _channels) if (c.Id == _ctxChannelId) current = c.Name;
+        var name = PromptDialog.Ask(this, "Переименовать канал", "Новое имя канала:", current);
+        if (name == null) return;
+        name = name.Trim();
+        if (name.Length == 0 || name.Length > 64) { SetStatusBar("Имя канала: 1-64 символа"); return; }
+        try
+        {
+            var channel = await ServerApi.RenameChannelAsync(_settings.ServerAddress, _token, _ctxChannelId, name);
+            for (int i = 0; i < _channels.Count; i++)
+                if (_channels[i].Id == channel.Id) _channels[i] = channel;
+            if (_currentChannelId == channel.Id) _currentChannelName = channel.Name;
+            RenderChannelList();
+            SetStatusBar($"Канал переименован: {channel.Name}");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка переименования: {ex.Message}");
+        }
+    }
+
+    private async Task DeleteChannelViaMenu()
+    {
+        var name = "";
+        foreach (var c in _channels) if (c.Id == _ctxChannelId) name = c.Name;
+        var answer = MessageBox.Show(
+            this, $"Удалить канал «{name}» и все его сообщения?", "Удаление канала",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (answer != DialogResult.Yes) return;
+        try
+        {
+            await ServerApi.DeleteChannelAsync(_settings.ServerAddress, _token, _ctxChannelId);
+            SetStatusBar($"Канал «{name}» удалён");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка удаления: {ex.Message}");
+        }
+    }
+
+    private void OnUserMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Right) return;
+        int idx = lstUsers.IndexFromPoint(e.Location);
+        if (idx < 0 || idx >= _userEntries.Count) return;
+        var target = _userEntries[idx];
+
+        var menu = new ContextMenuStrip();
+        // promote member/guest -> admin: любой админ
+        if (_role == "admin" && target.Role != "admin" && target.Protected == 0)
+        {
+            var promote = new ToolStripMenuItem($"Сделать {target.Username} админом");
+            promote.Click += async (_, _) => await SetRoleViaMenu(target.Username, "admin");
+            menu.Items.Add(promote);
+        }
+        // demote admin -> member/guest: только владелец (protected Admin)
+        if (_actorProtected && target.Role == "admin" && target.Protected == 0)
+        {
+            var toMember = new ToolStripMenuItem($"Понизить {target.Username} до member");
+            toMember.Click += async (_, _) => await SetRoleViaMenu(target.Username, "member");
+            menu.Items.Add(toMember);
+            var toGuest = new ToolStripMenuItem($"Понизить {target.Username} до guest");
+            toGuest.Click += async (_, _) => await SetRoleViaMenu(target.Username, "guest");
+            menu.Items.Add(toGuest);
+        }
+        if (menu.Items.Count == 0) return;
+        menu.Show(lstUsers, e.Location);
+    }
+
+    private async Task SetRoleViaMenu(string username, string role)
+    {
+        try
+        {
+            var user = await ServerApi.SetRoleAsync(_settings.ServerAddress, _token, username, role);
+            SetStatusBar($"{user.Username} → {user.Role}");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка смены роли: {ex.Message}");
         }
     }
 

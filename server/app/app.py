@@ -32,6 +32,14 @@ def make_app():
         "/admin/rename-channel",
         routes.require_auth(routes.require_admin(routes.handle_rename_channel)),
     )
+    app.router.add_post(
+        "/admin/set-role",
+        routes.require_auth(routes.require_admin(routes.handle_set_role)),
+    )
+    app.router.add_post(
+        "/admin/delete-channel",
+        routes.require_auth(routes.require_admin(routes.handle_delete_channel)),
+    )
     app.router.add_get("/ws", ws_module.ws_handler)
     return app
 

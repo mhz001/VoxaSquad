@@ -228,6 +228,77 @@ async def main():
                         await wsc.close()
                         await wsa.close()
 
+            # ---- role management & channel deletion rules ----
+            # dave/eve register as guests, then login
+            for uname in ("dave_test", "eve_test"):
+                r = await s.post(f"{BASE}/register", json={"username": uname, "password": "password123"})
+                assert r.status == 201, r.status
+            dave_token = (await (await s.post(f"{BASE}/login", json={"username": "dave_test", "password": "password123"})).json())["token"]
+            eve_token = (await (await s.post(f"{BASE}/login", json={"username": "eve_test", "password": "password123"})).json())["token"]
+
+            # any admin may promote guest -> admin
+            r = await s.post(
+                f"{BASE}/admin/set-role",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"username": "dave_test", "role": "admin"},
+            )
+            assert r.status == 200 and (await r.json())["role"] == "admin", r.status
+            # promote eve too (target for demote tests)
+            r = await s.post(
+                f"{BASE}/admin/set-role",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"username": "eve_test", "role": "admin"},
+            )
+            assert r.status == 200, r.status
+
+            # dave re-logins so his JWT carries role=admin; he is NOT the owner -> cannot demote
+            dave_token = (await (await s.post(f"{BASE}/login", json={"username": "dave_test", "password": "password123"})).json())["token"]
+            r = await s.post(
+                f"{BASE}/admin/set-role",
+                headers={"Authorization": f"Bearer {dave_token}"},
+                json={"username": "eve_test", "role": "member"},
+            )
+            assert r.status == 403, r.status
+
+            # owner (alice, protected) CAN demote a non-protected admin
+            r = await s.post(
+                f"{BASE}/admin/set-role",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"username": "eve_test", "role": "member"},
+            )
+            assert r.status == 200 and (await r.json())["role"] == "member", r.status
+
+            # protected accounts are immune: owner cannot demote herself
+            r = await s.post(
+                f"{BASE}/admin/set-role",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"username": "alice_test", "role": "member"},
+            )
+            assert r.status == 403, r.status
+
+            # channel deletion: first channel undeletable; last remaining undeletable
+            r = await s.post(
+                f"{BASE}/admin/delete-channel",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"channel_id": 1},
+            )
+            assert r.status == 409, r.status
+            chans = (await (await s.get(f"{BASE}/channels", headers={"Authorization": f"Bearer {alice_token}"})).json())["channels"]
+            for ch in chans[1:]:  # delete extras one by one
+                r = await s.post(
+                    f"{BASE}/admin/delete-channel",
+                    headers={"Authorization": f"Bearer {alice_token}"},
+                    json={"channel_id": ch["id"]},
+                )
+                assert r.status == 200, (ch["id"], r.status)
+            # now only channel 1 remains -> undeletable
+            r = await s.post(
+                f"{BASE}/admin/delete-channel",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"channel_id": 1},
+            )
+            assert r.status == 409, r.status
+
         print("ALL TESTS PASSED")
     finally:
         proc.kill()

@@ -60,10 +60,10 @@ async def handle_register(request):
     if await db_module.db.user_exists(username):
         return web.json_response({"error": "username already taken"}, status=409)
 
-    # Bootstrap: the first registered user becomes the admin.
+    # Bootstrap: the first registered user becomes the admin AND the protected owner.
     is_first = await db_module.db.count_users() == 0
     user = await db_module.db.create_user(
-        username, auth.hash_password(password), role=("admin" if is_first else "guest")
+        username, auth.hash_password(password), role=("admin" if is_first else "guest"), protected=is_first
     )
     return web.json_response(
         {"id": user["id"], "username": user["username"], "role": user["role"]},
@@ -92,6 +92,7 @@ async def handle_login(request):
             "refresh_token": refresh,
             "username": user["username"],
             "role": user["role"],
+            "protected": int(user["protected"]),
             "id": user["id"],
         }
     )
@@ -120,6 +121,7 @@ async def handle_refresh(request):
             "refresh_token": refresh,
             "username": user["username"],
             "role": user["role"],
+            "protected": int(user["protected"]),
             "id": user["id"],
         }
     )
@@ -127,9 +129,62 @@ async def handle_refresh(request):
 
 async def handle_me(request):
     payload = request["user"]
+    row = await db_module.db.get_user_by_id(payload["user_id"])
+    protected = int(row["protected"]) if row else 0
     return web.json_response(
-        {"id": payload["user_id"], "username": payload["username"], "role": payload["role"]}
+        {
+            "id": payload["user_id"],
+            "username": payload["username"],
+            "role": payload["role"],
+            "protected": protected,
+        }
     )
+
+
+async def handle_set_role(request):
+    """Admin role management.
+
+    - promote to admin: any admin (target must not be protected)
+    - demote (admin -> member/guest): only the owner (protected admin);
+      protected accounts are immune, so the owner can never be demoted.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON"}, status=400)
+
+    actor = request["user"]
+    actor_row = await db_module.db.get_user_by_id(actor["user_id"])
+    if actor_row is None:
+        return web.json_response({"error": "actor not found"}, status=401)
+    target = str(body.get("username", "")).strip()
+    role = body.get("role", "")
+    if role not in ("guest", "member", "admin"):
+        return web.json_response({"error": "role must be guest/member/admin"}, status=400)
+
+    row = await db_module.db.get_user_by_username(target)
+    if row is None:
+        return web.json_response({"error": "user not found"}, status=404)
+    if row["protected"]:
+        return web.json_response({"error": "protected account cannot be modified"}, status=403)
+
+    if role == "admin":
+        pass  # any admin may promote
+    else:
+        # demotion is owner-only (the protected root Admin)
+        if not actor_row["protected"]:
+            return web.json_response(
+                {"error": "only the owner (protected admin) can demote"}, status=403
+            )
+
+    user = await db_module.db.set_role(target, role)
+    if user is None:
+        return web.json_response({"error": "user not found or protected"}, status=404)
+
+    # refresh presence so participant lists show the new role
+    cid = ws_module.channel_of_username(target)
+    await ws_module.broadcast_presence({cid} if cid is not None else set())
+    return web.json_response({"id": user["id"], "username": user["username"], "role": user["role"]})
 
 
 async def handle_promote(request):
@@ -177,3 +232,39 @@ async def handle_rename_channel(request):
 
 async def handle_channels(request):
     return web.json_response({"channels": await db_module.db.list_channels()})
+
+
+async def handle_delete_channel(request):
+    """Admin deletes a channel. First channel and the last remaining one are undeletable."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON"}, status=400)
+
+    channel_id = body.get("channel_id")
+    if not isinstance(channel_id, int):
+        return web.json_response({"error": "channel_id required"}, status=400)
+
+    channel = await db_module.db.get_channel(channel_id)
+    if channel is None:
+        return web.json_response({"error": "channel not found"}, status=404)
+
+    ok = await db_module.db.delete_channel(channel_id)
+    if not ok:
+        reason = (
+            "first channel cannot be deleted"
+            if channel_id == 1
+            else "cannot delete the last remaining channel"
+        )
+        return web.json_response({"error": reason}, status=409)
+
+    # members of the deleted channel: drop them out; clients re-join via EnsureJoined
+    for st in list(ws_module.connections.values()):
+        if st["channel_id"] == channel_id:
+            st["channel_id"] = None
+    try:
+        await ws_module.broadcast_global_json({"type": "channel_deleted", "channel_id": channel_id})
+        await ws_module.broadcast_presence({channel_id, 1})
+    except Exception:
+        pass
+    return web.json_response({"deleted": channel_id})

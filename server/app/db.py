@@ -116,6 +116,34 @@ class Database:
         await self.conn.commit()
         return await self.get_user_by_id(row["id"])
 
+    async def set_role(self, username, role):
+        """Change a user's role. Protected accounts (owner) are immune."""
+        if role not in ("guest", "member", "admin"):
+            return None
+        row = await self.get_user_by_username(username)
+        if row is None or row["protected"]:
+            return None
+        await self.conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, row["id"]))
+        await self.conn.commit()
+        return await self.get_user_by_id(row["id"])
+
+    async def count_channels(self):
+        async with self.conn.execute("SELECT COUNT(*) FROM channels") as cur:
+            row = await cur.fetchone()
+        assert row is not None
+        return int(row[0])
+
+    async def delete_channel(self, channel_id):
+        """Delete a channel with its messages. First and last channels are undeletable."""
+        if channel_id == 1:
+            return False
+        if await self.count_channels() <= 1:
+            return False
+        await self.conn.execute("DELETE FROM messages WHERE channel_id = ?", (channel_id,))
+        await self.conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+        await self.conn.commit()
+        return True
+
     # -- channels --
     async def list_channels(self):
         cur = await self.conn.execute("SELECT id, name FROM channels ORDER BY id")

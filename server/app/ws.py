@@ -17,7 +17,12 @@ async def _user_for_token(token):
     if row is None:
         return None
     # Refresh role from DB (may have been promoted since token issue).
-    return {"id": row["id"], "username": row["username"], "role": row["role"]}
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "protected": int(row["protected"]),
+    }
 
 
 async def send_json(ws, obj):
@@ -60,7 +65,11 @@ async def broadcast_binary(channel_id, sender_ws, payload):
 def _channel_users(channel_id):
     """Participants currently in a channel (text+voice share the same WS)."""
     return [
-        {"username": st["user"]["username"], "role": st["user"]["role"]}
+        {
+            "username": st["user"]["username"],
+            "role": st["user"]["role"],
+            "protected": st["user"].get("protected", 0),
+        }
         for st in connections.values()
         if st["channel_id"] == channel_id
     ]
@@ -71,10 +80,19 @@ def _all_online():
         {
             "username": st["user"]["username"],
             "role": st["user"]["role"],
+            "protected": st["user"].get("protected", 0),
             "channel_id": st["channel_id"],
         }
         for st in connections.values()
     ]
+
+
+def channel_of_username(username):
+    """Channel id of a connected user, or None if not connected / no channel."""
+    for st in connections.values():
+        if st["user"]["username"] == username:
+            return st["channel_id"]
+    return None
 
 
 async def broadcast_presence(channel_ids):
