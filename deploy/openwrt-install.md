@@ -1,0 +1,133 @@
+# Установка сервера VoxaSquad на OpenWrt (Flint 2 / GL-MT6000 и подобные)
+
+Проверено на Flint 2 (GL-MT6000): OpenWrt 25.12.6, aarch64_cortex-a53, пакетный менеджер `apk`,
+RAM ~1 ГБ, overlay ~7 ГБ. Серверу хватает ~50 МБ RAM и ~40 МБ диска — железо избыточно, запас огромный.
+
+## Почему gcc-вариант
+
+В репозитории OpenWrt **нет пакета aiohttp** (`apk search aiohttp` пуст), а он тянет C-расширения
+(multidict/yarl/frozenlist). Поэтому aiohttp ставится pip'ом из sdist и один раз компилируется на
+устройстве (quad-core A53 @2 GHz — пара минут, единоразово). Остальные зависимости
+(aiosqlite, passlib, PyJWT) — чистый Python, ставятся без компиляции.
+
+## 1. Пакеты и venv
+
+```sh
+apk update
+apk add python3 python3-dev gcc
+
+python3 -m venv /opt/voxa
+/opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite passlib pyjwt
+```
+
+Компиляция C-расширений aiohttp — единоразовая, несколько минут. Повторные установки не нужны.
+
+## 2. Код сервера
+
+С ПК (адрес роутера свой):
+
+```sh
+ssh root@<router> 'mkdir -p /opt/voxa/server'
+scp -r server/app root@<router>:/opt/voxa/server/
+```
+
+Копируется только `server/app` (код ~100 КБ); `.venv` и тесты на роутер не нужны.
+
+## 3. Секрет JWT — ОБЯЗАТЕЛЬНО заменить плейсхолдер
+
+Если `VOXA_JWT_SECRET` не задан, сервер стартует с открытым dev-секретом
+(`dev-secret-change-me`) — тогда **любой может подделать токены**. На роутере секрет генерируется
+один раз и сохраняется навсегда:
+
+```sh
+python3 -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Полученную строку вписать в init.d-скрипт ниже. **Не менять при обновлениях**: смена секрета
+инвалидирует все access/refresh-токены — все пользователи один раз перелогинятся.
+
+## 4. Обёртка запуска
+
+`/opt/voxa/start.sh`:
+
+```sh
+#!/bin/sh
+cd /opt/voxa/server || exit 1
+exec /opt/voxa/.venv/bin/python -m app
+```
+
+## 5. Сервис procd (init.d)
+
+`/etc/init.d/voxa`:
+
+```sh
+#!/bin/sh /etc/rc.common
+START=90
+STOP=10
+USE_PROCD=1
+start_service() {
+    procd_open_instance
+    procd_set_param command /opt/voxa/start.sh
+    procd_set_param env VOXA_HOST=0.0.0.0 VOXA_PORT=56921 \
+        VOXA_DB=/opt/voxa/voxa.db VOXA_JWT_SECRET=<ВСТАВИТЬ_СГЕНЕРИРОВАННЫЙ_СЕКРЕТ>
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+```
+
+```sh
+chmod +x /opt/voxa/start.sh /etc/init.d/voxa
+/etc/init.d/voxa enable
+/etc/init.d/voxa start
+logread | tail        # баннер сервера и порт 56921
+```
+
+## 6. Доступ извне
+
+**Белый IP у провайдера** — проброс порта на WAN:
+
+```sh
+uci add firewall rule
+uci set firewall.@rule[-1].name='VoxaSquad'
+uci set firewall.@rule[-1].src='wan'
+uci set firewall.@rule[-1].proto='tcp'
+uci set firewall.@rule[-1].dest_port='56921'
+uci set firewall.@rule[-1].target='ACCEPT'
+uci commit firewall
+/etc/init.d/firewall restart
+```
+
+**CGNAT** (белого IP нет) — не пробрасывать ничего: друзья подключаются через встроенный
+WireGuard server Flint 2 (туннель в локальную сеть → порт 56921 на роутере).
+
+## 7. База данных
+
+- `VOXA_DB=/opt/voxa/voxa.db` — persistent на overlay (eMMC); износ ничтожен при масштабе «свои»,
+  трим истории 500 сообщений на канал ограничивает рост
+- вариант без записи во flash: `VOXA_DB=/tmp/voxa.db` (RAM) — история теряется при ребуте
+
+## 8. Проверка
+
+```sh
+# с ПК: 401 без токена = сервер живой
+curl -i http://<router>:56921/channels
+```
+
+Клиент VoxaSquad: адрес сервера = IP роутера (или WG-туннель), вход как обычно.
+
+## 9. Обновления
+
+```sh
+scp -r server/app root@<router>:/opt/voxa/server/   # заменить код
+/etc/init.d/voxa restart
+```
+
+Секрет и venv не трогаются; зависимости при обновлении обычно не меняются (если менялись —
+повторить шаг 1 pip install).
+
+## Примечание про Python
+
+Роутер: Python 3.13 из apk. Код сервера использует только стабильные asyncio/sqlite-фичи
+и работает на 3.13 без правок (dev-машина может быть на 3.14).
