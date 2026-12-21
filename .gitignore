@@ -16,3 +16,6 @@ nohup.log
 nohup.err
 proc.log
 proc.err
+
+# machine-local LSP config
+.pi-lsp.json
