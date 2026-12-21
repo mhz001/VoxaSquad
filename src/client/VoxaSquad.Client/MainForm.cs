@@ -103,24 +103,28 @@ public sealed class MainForm : Form
 
         // admin panel (bottom)
         grpAdmin = new GroupBox { Text = "Админ", Dock = DockStyle.Bottom, Height = 104, Visible = false, Padding = new Padding(8) };
-        txtPromoteTarget = new TextBox { Text = "", Dock = DockStyle.Left, Width = 150, PlaceholderText = "имя гостя", Margin = new Padding(0, 6, 0, 0) };
-        btnPromote = new Button { Text = "Повысить", Dock = DockStyle.Left, Width = 95, Margin = new Padding(4, 6, 0, 0) };
+        txtPromoteTarget = new TextBox { Text = "", Dock = DockStyle.Fill, PlaceholderText = "имя гостя" };
+        btnPromote = new Button { Text = "Повысить", Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         btnPromote.Click += async (_, _) => await PromoteTarget();
-        var adminCol1 = new Panel { Dock = DockStyle.Fill, Height = 36 };
-        var adminRow1 = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(0) };
-        adminRow1.Controls.Add(btnPromote);
-        adminRow1.Controls.Add(txtPromoteTarget);
 
-        txtRenameName = new TextBox { Dock = DockStyle.Left, Width = 150, PlaceholderText = "новое имя канала", Margin = new Padding(0, 42, 0, 0) };
-        btnRename = new Button { Text = "Переименовать", Dock = DockStyle.Left, Width = 105, Margin = new Padding(4, 42, 0, 0) };
+        txtRenameName = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "новое имя канала" };
+        btnRename = new Button { Text = "Переименовать", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat };
         btnRename.Click += async (_, _) => await RenameChannel();
-        var adminRow2 = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 0, 0, 0) };
-        adminRow2.Controls.Add(btnRename);
-        adminRow2.Controls.Add(txtRenameName);
 
-        var adminMain = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 12, 6, 6) };
-        adminMain.Controls.Add(adminRow1);
-        adminMain.Controls.Add(adminRow2);
+        // TableLayoutPanel — детерминированная раскладка (Dock-стеки внутри Panel ломались)
+        var adminMain = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2,
+            Margin = new Padding(0), Padding = new Padding(6, 14, 6, 6),
+        };
+        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170f));
+        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        adminMain.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120f));
+        adminMain.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+        adminMain.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));
+        adminMain.Controls.Add(txtPromoteTarget, 0, 0);
+        adminMain.Controls.Add(btnPromote, 2, 0);
+        adminMain.Controls.Add(txtRenameName, 0, 1);
+        adminMain.Controls.Add(btnRename, 2, 1);
         grpAdmin.Controls.Add(adminMain);
         Controls.Add(grpAdmin);
 
@@ -128,45 +132,67 @@ public sealed class MainForm : Form
         lblStatusBar = new Label { Dock = DockStyle.Bottom, Height = 24, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
         Controls.Add(lblStatusBar);
 
-        // main content area (right/center)
-        var main = new Panel { Dock = DockStyle.Fill };
+        // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
+        var main = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+            Margin = new Padding(0), Padding = new Padding(0),
+        };
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
+        main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 128f));
 
         // channel title bar (видимый индикатор текущего канала)
         lblChannelTitle = new Label {
-            Dock = DockStyle.Top, Height = 30, Text = "Канал: —",
+            Dock = DockStyle.Fill, Text = "Канал: —", TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(230, 230, 230), BackColor = Color.FromArgb(45, 49, 54),
-            Font = new Font("Segoe UI", 10f, FontStyle.Bold), Padding = new Padding(10, 7, 0, 0),
+            Font = new Font("Segoe UI", 10f, FontStyle.Bold), Padding = new Padding(10, 0, 0, 0),
         };
 
         // chat window
         rtbChat = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 11f), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230), WordWrap = true };
 
-        // bottom controls
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 128, Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41) };
+        // bottom controls (голос + отправка) — TLP: строки [отправка | голос]
+        var bottom = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            Margin = new Padding(0), Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41),
+        };
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
 
-        var sendRow = new Panel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(8, 4, 8, 4) };
+        var sendRow = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+            Margin = new Padding(0), Padding = new Padding(8, 4, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
+        };
+        sendRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        sendRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106f));
         txtMsg = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Сообщение в канале...", Font = new Font("Segoe UI", 11f), BorderStyle = BorderStyle.FixedSingle };
-        btnSend = new Button { Dock = DockStyle.Right, Text = "Отправить", Width = 100, BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Height = 34, Margin = new Padding(6, 4, 0, 4) };
+        btnSend = new Button { Dock = DockStyle.Fill, Text = "Отправить", BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Margin = new Padding(6, 0, 0, 0) };
         btnSend.Click += async (_, _) => await SendMessage();
         txtMsg.KeyPress += async (_, e) => { if (e.KeyChar == (char)Keys.Enter) { e.Handled = true; await SendMessage(); } };
-        sendRow.Controls.Add(txtMsg);
-        sendRow.Controls.Add(btnSend);
+        sendRow.Controls.Add(txtMsg, 0, 0);
+        sendRow.Controls.Add(btnSend, 1, 0);
 
-        var voiceRow = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8, 8, 8, 8) };
-        btnVoice = new Button { Dock = DockStyle.Left, Text = "🎤 Присоединиться к голосу", Width = 220, Height = 34, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        var voiceRow = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            Margin = new Padding(0), Padding = new Padding(8, 6, 8, 6), BackColor = Color.FromArgb(33, 37, 41),
+        };
+        voiceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 228f));
+        voiceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        voiceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 158f));
+        btnVoice = new Button { Dock = DockStyle.Fill, Text = "🎤 Присоединиться к голосу", BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         btnVoice.Click += (_, _) => ToggleVoice();
-        pbrMic = new ProgressBar { Dock = DockStyle.Right, Width = 150, Height = 20, Style = ProgressBarStyle.Continuous, Margin = new Padding(8, 7, 0, 0) };
+        pbrMic = new ProgressBar { Style = ProgressBarStyle.Continuous, Size = new Size(150, 20), Anchor = AnchorStyles.Top | AnchorStyles.Right, Margin = new Padding(8, 6, 0, 0) };
         lblVoiceState = new Label { Dock = DockStyle.Fill, AutoSize = false, ForeColor = Color.FromArgb(200, 200, 200), Text = "Голос: вы не в канале", Font = new Font("Segoe UI", 10f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
-        voiceRow.Controls.Add(lblVoiceState);
-        voiceRow.Controls.Add(pbrMic);
-        voiceRow.Controls.Add(btnVoice);
+        voiceRow.Controls.Add(btnVoice, 0, 0);
+        voiceRow.Controls.Add(lblVoiceState, 1, 0);
+        voiceRow.Controls.Add(pbrMic, 2, 0);
 
-        bottom.Controls.Add(sendRow);
-        bottom.Controls.Add(voiceRow);
+        bottom.Controls.Add(sendRow, 0, 0);
+        bottom.Controls.Add(voiceRow, 0, 1);
 
-        main.Controls.Add(rtbChat);
-        main.Controls.Add(lblChannelTitle);
-        main.Controls.Add(bottom);
+        main.Controls.Add(lblChannelTitle, 0, 0);
+        main.Controls.Add(rtbChat, 0, 1);
+        main.Controls.Add(bottom, 0, 2);
 
         Controls.Add(main); // fill last
 
@@ -689,6 +715,27 @@ public sealed class MainForm : Form
     {
         public override string ToString() => Name;
     }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // диагностика раскладки: bounds всех контролов — в %TEMP%\voxa-layout.log
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            DumpBounds(sb, this, 0);
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), "voxa-layout.log"), sb.ToString());
+        }
+        catch { }
+    }
+
+    private static void DumpBounds(System.Text.StringBuilder sb, Control c, int depth)
+    {
+        sb.AppendLine(new string(' ', depth * 2) + $"{c.GetType().Name} '{Truncate(c.Text)}' bounds={c.Bounds} vis={c.Visible}");
+        foreach (Control child in c.Controls) DumpBounds(sb, child, depth + 1);
+    }
+
+    private static string Truncate(string t) => t.Length > 24 ? t[..24] : t;
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
