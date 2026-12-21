@@ -16,7 +16,15 @@ public class Settings
 
     public string Username { get; set; } = "";
 
-    private static string SettingsFile => Path.Combine(AppContext.BaseDirectory, "settings.json");
+    // Настройки живут в %APPDATA%\VoxaSquad — одна сессия на пользователя,
+    // независимо от того, откуда запущен exe (как у аналогов).
+    private static string SettingsDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoxaSquad");
+
+    private static string SettingsFile => Path.Combine(SettingsDir, "settings.json");
+
+    // Legacy: рядом с exe (старые сборки) — мигрируется при первом Load.
+    private static string LegacySettingsFile => Path.Combine(AppContext.BaseDirectory, "settings.json");
 
     public static Settings Load()
     {
@@ -24,9 +32,14 @@ public class Settings
         {
             if (File.Exists(SettingsFile))
             {
-                var json = File.ReadAllText(SettingsFile);
-                var s = JsonSerializer.Deserialize<Settings>(json);
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(SettingsFile));
                 if (s != null) return s;
+            }
+            // миграция со старых настроек рядом с exe
+            if (File.Exists(LegacySettingsFile))
+            {
+                var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(LegacySettingsFile));
+                if (s != null) return s; // следующий Save() создаст файл в %APPDATA%
             }
         }
         catch { }
@@ -35,6 +48,7 @@ public class Settings
 
     public void Save()
     {
+        Directory.CreateDirectory(SettingsDir);
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(SettingsFile, json);
     }

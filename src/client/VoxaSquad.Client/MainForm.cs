@@ -26,6 +26,9 @@ public sealed class MainForm : Form
     private TextBox txtPassword = null!;
     private Button btnLogin = null!;
     private Button btnRegister = null!;
+    private Button btnLogout = null!;
+    private bool _autoConnectStarted = false;
+    private bool _suppressJoin = false;
     private Label lblIdentity = null!;
     private ListBox lstChannels = null!;
     private Label lblChannelTitle = null!;
@@ -82,8 +85,11 @@ public sealed class MainForm : Form
         btnRegister = new Button { Text = "Регистрация", Dock = DockStyle.Left, Width = 100, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat };
         btnLogin.Click += async (_, _) => await DoLogin(false);
         btnRegister.Click += async (_, _) => await DoLogin(true);
+        btnLogout = new Button { Text = "Выйти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat, Visible = false };
+        btnLogout.Click += (_, _) => DoLogout();
         lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(80, 80, 80) };
         authPanel.Controls.Add(lblIdentity);
+        authPanel.Controls.Add(btnLogout);
         authPanel.Controls.Add(btnRegister);
         authPanel.Controls.Add(btnLogin);
         authPanel.Controls.Add(txtPassword);
@@ -175,16 +181,20 @@ public sealed class MainForm : Form
         txtServer.Text = _settings.ServerAddress;
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
+        // Авто-сессия стартует в OnHandleCreated: в конструкторе ещё нет UI-контекста,
+        // и продолжение после await уходило бы в пул потоков (cross-thread падение).
+    }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (_autoConnectStarted) return;
+        _autoConnectStarted = true;
         if (_settings.RefreshToken != "")
-        {
-            // Refresh-токен сохранён — молча продлеваем сессию, пароль вводить не нужно.
-            _ = AutoLogin();
-        }
+            _ = AutoLogin();              // молчий вход по refresh-токену, без пароля
         else if (_settings.ApiToken != "")
         {
-            // Старый settings без refresh-токена — пробуем токен.
-            _token = _settings.ApiToken;
+            _token = _settings.ApiToken;  // legacy: токен из старых настроек
             _ = TryAutoConnect();
         }
     }
@@ -207,6 +217,7 @@ public sealed class MainForm : Form
             _settings.ApiToken = "";
             _settings.RefreshToken = "";
             _settings.Save();
+            SetAuthVisible(true);
         }
     }
 
@@ -217,6 +228,44 @@ public sealed class MainForm : Form
         _role = role;
         lblIdentity.Text = $"{_settings.Username} ({role})";
         grpAdmin.Visible = role == "admin";
+        SetAuthVisible(false);
+    }
+
+    /// <summary>При активной сессии панель входа скрыта (как у аналогов — ты уже вошёл);
+    /// остаётся имя и кнопка «Выйти».</summary>
+    private void SetAuthVisible(bool visible)
+    {
+        txtUsername.Visible = visible;
+        txtPassword.Visible = visible;
+        btnLogin.Visible = visible;
+        btnRegister.Visible = visible;
+        btnLogout.Visible = !visible;
+    }
+
+    private void DoLogout()
+    {
+        _settings.ApiToken = "";
+        _settings.RefreshToken = "";
+        _settings.Save();
+        _token = "";
+        _role = "";
+        _currentChannelId = 0;
+        _currentChannelName = "";
+        _autoReconnect = false;
+        try { _audio?.Stop(); _audio?.Dispose(); } catch { }
+        _audio = null;
+        _voiceJoined = false;
+        _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
+        lblIdentity.Text = "";
+        grpAdmin.Visible = false;
+        lblChannelTitle.Text = "Канал: —";
+        rtbChat.Clear();
+        pbrMic.Value = 0;
+        btnVoice.Text = "🎤 Присоединиться к голосу";
+        lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
+        lblVoiceState.Text = "Голос: вы не в канале";
+        SetAuthVisible(true);
+        SetHeaderStatus("Не подключено");
     }
 
     private async Task TryAutoConnect()
@@ -224,9 +273,8 @@ public sealed class MainForm : Form
         try
         {
             var user = await ServerApi.GetMeAsync(_settings.ServerAddress, _token);
-            _role = user.Role;
-            lblIdentity.Text = $"{user.Username} ({user.Role})";
-            grpAdmin.Visible = _role == "admin";
+            _settings.Username = user.Username;
+            ApplySession(_token, user.Role);
             await ConnectWs();
         }
         catch (Exception ex)
@@ -234,6 +282,7 @@ public sealed class MainForm : Form
             SetHeaderStatus($"Сессия недействительна: {ex.Message}");
             _settings.ApiToken = "";
             _settings.Save();
+            SetAuthVisible(true);
         }
     }
 
@@ -252,6 +301,7 @@ public sealed class MainForm : Form
             await _ws.ConnectAsync(wsUri.ToString());
             SetHeaderStatus("Подключено");
             await RefreshChannels();
+            await EnsureJoined(); // гарантированный вход в канал при подключении
         }
         catch (Exception ex)
         {
@@ -324,7 +374,7 @@ public sealed class MainForm : Form
                     _channels.Clear();
                     foreach (var c in chans.EnumerateArray())
                         _channels.Add(new ServerApi.Channel(c.GetProperty("id").GetInt32(), c.GetProperty("name").GetString() ?? ""));
-                    BeginInvoke(RenderChannelList);
+                    BeginInvoke(async () => { RenderChannelList(); await EnsureJoined(); });
                 }
                 break;
             case "joined":
@@ -426,23 +476,45 @@ public sealed class MainForm : Form
         int target = -1;
         for (int i = 0; i < lstChannels.Items.Count; i++)
             if (((ChannelItem)lstChannels.Items[i]).Id == keepId) { target = i; break; }
-        if (target >= 0)
+
+        _suppressJoin = true; // программный выбор не триггерит join — им управляет EnsureJoined/клик
+        try
         {
-            if (lstChannels.SelectedIndex != target) lstChannels.SelectedIndex = target; // триггерит join
+            if (target >= 0) lstChannels.SelectedIndex = target;
+            else if (lstChannels.Items.Count > 0) lstChannels.SelectedIndex = 0;
         }
-        else if (lstChannels.Items.Count > 0 && _currentChannelId == 0)
+        finally
         {
-            lstChannels.SelectedIndex = 0; // первый заход — автоjoin первого канала
+            _suppressJoin = false;
         }
+    }
+
+    /// <summary>Гарантированный вход в текущий/первый канал при подключении —
+    /// не зависит от события выбора в списке.</summary>
+    private async Task EnsureJoined()
+    {
+        if (!_ws.IsConnected) return;
+        if (_currentChannelId == 0 && _channels.Count > 0) _currentChannelId = _channels[0].Id;
+        if (_currentChannelId == 0) return;
+        try
+        {
+            await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
+        }
+        catch { }
     }
 
     private async Task OnChannelSelected()
     {
+        if (_suppressJoin) return;
         if (lstChannels.SelectedItem is not ChannelItem item) return;
         _currentChannelId = item.Id;
         _currentChannelName = item.Name;
         BeginInvoke(() => lblChannelTitle.Text = $"Канал: {_currentChannelName}");
-        if (!_ws.IsConnected) return;
+        if (!_ws.IsConnected)
+        {
+            SetStatusBar("Нет соединения с сервером — канал не загружен");
+            return;
+        }
         await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
     }
 
