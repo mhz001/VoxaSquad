@@ -27,6 +27,8 @@ public sealed class MainForm : Form
     private Button btnLogin = null!;
     private Button btnRegister = null!;
     private Button btnLogout = null!;
+    private Button btnMicMute = null!;
+    private Button btnSpkMute = null!;
     private bool _autoConnectStarted = false;
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
@@ -162,7 +164,7 @@ public sealed class MainForm : Form
         };
         main.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 128f));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 138f));
 
         // channel title bar (видимый индикатор текущего канала)
         lblChannelTitle = new Label {
@@ -176,11 +178,12 @@ public sealed class MainForm : Form
 
         // bottom controls (голос + отправка) — TLP: строки [отправка | голос]
         var bottom = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
             Margin = new Padding(0), Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41),
         };
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));
 
         var sendRow = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
@@ -210,8 +213,24 @@ public sealed class MainForm : Form
         voiceRow.Controls.Add(lblVoiceState, 1, 0);
         voiceRow.Controls.Add(pbrMic, 2, 0);
 
+        // row 3: mute toggles (mic / speaker), enabled only while in voice channel
+        var togglesRow = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
+        };
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤 Микрофон вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        btnMicMute.Click += (_, _) => ToggleMicMute();
+        btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊 Динамик вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        btnSpkMute.Click += (_, _) => ToggleSpeakerMute();
+        togglesRow.Controls.Add(btnMicMute, 0, 0);
+        togglesRow.Controls.Add(btnSpkMute, 1, 0);
+
         bottom.Controls.Add(sendRow, 0, 0);
         bottom.Controls.Add(voiceRow, 0, 1);
+        bottom.Controls.Add(togglesRow, 0, 2);
 
         main.Controls.Add(lblChannelTitle, 0, 0);
         main.Controls.Add(rtbChat, 0, 1);
@@ -321,6 +340,7 @@ public sealed class MainForm : Form
         rtbChat.Clear();
         pbrMic.Value = 0;
         btnVoice.Text = "🎤 Присоединиться к голосу";
+        RefreshMuteButtons();
         lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
         lblVoiceState.Text = "Голос: вы не в канале";
         SetAuthVisible(true);
@@ -375,6 +395,7 @@ public sealed class MainForm : Form
         _voiceJoined = false;
         btnVoice.Text = "🎤 Присоединиться к голосу";
         lblVoiceState.Text = "Голос: вы не в канале";
+        RefreshMuteButtons();
         try { _audio?.Stop(); _audio = null; } catch { }
 
         if (!_autoReconnect && _token != "")
@@ -625,6 +646,7 @@ public sealed class MainForm : Form
             _audio.Start();
             _voiceJoined = true;
             btnVoice.Text = "🎤 Покинуть голос";
+            RefreshMuteButtons();
             lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
             lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}» — тишина";
             SetStatusBar($"Вы в голосовом канале «{_currentChannelName}»");
@@ -647,6 +669,50 @@ public sealed class MainForm : Form
     }
 
     /// <summary>VU-индикатор: показывает, идёт ли речь с микрофона (троттлинг ~16 к/с).</summary>
+    /// <summary>Mute buttons reflect pipeline state; enabled only while voice is joined.</summary>
+    private void RefreshMuteButtons()
+    {
+        bool joined = _voiceJoined && _audio != null;
+        btnMicMute.Enabled = joined;
+        btnSpkMute.Enabled = joined;
+        bool micMuted = _audio?.MicMuted ?? false;
+        bool spkMuted = _audio?.SpeakerMuted ?? false;
+        btnMicMute.Text = micMuted ? "🚫 Микрофон выкл" : "🎤 Микрофон вкл";
+        btnMicMute.BackColor = joined
+            ? (micMuted ? Color.FromArgb(150, 60, 60) : Color.FromArgb(40, 167, 69))
+            : Color.FromArgb(120, 120, 120);
+        btnSpkMute.Text = spkMuted ? "🔇 Динамик выкл" : "🔊 Динамик вкл";
+        btnSpkMute.BackColor = joined
+            ? (spkMuted ? Color.FromArgb(150, 60, 60) : Color.FromArgb(23, 162, 184))
+            : Color.FromArgb(120, 120, 120);
+    }
+
+    private void ToggleMicMute()
+    {
+        if (_audio == null) return;
+        _audio.MicMuted = !_audio.MicMuted;
+        RefreshMuteButtons();
+        if (_audio.MicMuted)
+        {
+            pbrMic.Value = 0;
+            lblVoiceState.ForeColor = Color.FromArgb(230, 120, 120);
+            lblVoiceState.Text = "Голос: 🚫 микрофон выключен — вас не слышно";
+        }
+        else
+        {
+            lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
+            lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}» — тишина";
+        }
+    }
+
+    private void ToggleSpeakerMute()
+    {
+        if (_audio == null) return;
+        _audio.SpeakerMuted = !_audio.SpeakerMuted;
+        RefreshMuteButtons();
+        SetStatusBar(_audio.SpeakerMuted ? "Звук других участников выключен" : "Звук участников включён");
+    }
+
     private void OnMicLevel(float level)
     {
         var now = DateTime.UtcNow;
@@ -655,6 +721,7 @@ public sealed class MainForm : Form
         BeginInvoke(() =>
         {
             if (!_voiceJoined || _audio == null) return;
+            if (_audio.MicMuted) { pbrMic.Value = 0; return; } // mute: meter frozen at zero
             pbrMic.Value = Math.Min(100, (int)(level * 100));
             lblVoiceState.Text = level > 0.1f
                 ? $"Голос: 🎤 вы говорите — «{_currentChannelName}»"

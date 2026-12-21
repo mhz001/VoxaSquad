@@ -31,6 +31,12 @@ public sealed class AudioPipeline : IDisposable
     public bool IsCapturing => _capture?.CaptureState == CaptureState.Capturing;
     public bool IsPlaying => _output != null;
 
+    /// <summary>Микрофон выключен: захват идёт, но opus-фреймы не отправляются.</summary>
+    public bool MicMuted { get; set; }
+
+    /// <summary>Динамик выключен: входящие opus-фреймы не воспроизводятся.</summary>
+    public bool SpeakerMuted { get; set; }
+
     /// <summary>Уровень передаваемого аудио (RMS 0..1, после шумодава) — для VU-индикатора.</summary>
     public event Action<float>? OnLevel;
 
@@ -125,6 +131,11 @@ public sealed class AudioPipeline : IDisposable
 
     private async void SendOpusFrame()
     {
+        if (MicMuted)
+        {
+            _accumulatedSamples = 0; // mute: фрейм отбрасывается, не кодируется
+            return;
+        }
         if (_accumulatedSamples < FrameSamples) return;
         try
         {
@@ -143,6 +154,11 @@ public sealed class AudioPipeline : IDisposable
 
     public void OnInboundFrame(byte[] opus)
     {
+        if (SpeakerMuted)
+        {
+            try { _outBuffer?.ClearBuffer(); } catch { } // мгновенная тишина, буфер чист
+            return;
+        }
         if (_output == null || _outBuffer == null) return;
         try
         {
