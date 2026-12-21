@@ -77,10 +77,6 @@ class Database:
             raise RuntimeError("Failed to load newly created user")
         return row
 
-    async def create_guest_user(self, username):
-        # No password — guest accounts are joined, not authenticated.
-        return await self.create_user(username, "", role="guest")
-
     async def get_user_by_username(self, username):
         cur = await self.conn.execute(
             "SELECT * FROM users WHERE username = ?", (username,)

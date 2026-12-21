@@ -11,7 +11,7 @@ connections = {}
 
 async def _user_for_token(token):
     payload = auth.decode_token(token)
-    if payload is None:
+    if payload is None or payload.get("typ") != "access":
         return None
     row = await db_module.db.get_user_by_id(payload["user_id"])
     if row is None:

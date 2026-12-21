@@ -25,7 +25,6 @@ public sealed class MainForm : Form
     private Label lblHeaderStatus = null!;
     private TextBox txtUsername = null!;
     private TextBox txtPassword = null!;
-    private Button btnJoin = null!;
     private Button btnLogin = null!;
     private Button btnRegister = null!;
     private Label lblIdentity = null!;
@@ -70,18 +69,15 @@ public sealed class MainForm : Form
         // auth panel
         var authPanel = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(248, 249, 250) };
         txtUsername = new TextBox { PlaceholderText = "username", Dock = DockStyle.Left, Width = 140, Margin = new Padding(8, 12, 4, 8) };
-        txtPassword = new TextBox { PlaceholderText = "password (только админу)", UseSystemPasswordChar = true, Dock = DockStyle.Left, Width = 150, Margin = new Padding(4, 12, 4, 8) };
-        btnJoin = new Button { Text = "Присоединиться", Dock = DockStyle.Left, Width = 135, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        btnLogin = new Button { Text = "Войти (админ)", Dock = DockStyle.Left, Width = 95, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        btnRegister = new Button { Text = "Регистрация*", Dock = DockStyle.Left, Width = 85, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat };
-        btnJoin.Click += async (_, _) => await DoJoin();
+        txtPassword = new TextBox { PlaceholderText = "password (8+)", UseSystemPasswordChar = true, Dock = DockStyle.Left, Width = 140, Margin = new Padding(4, 12, 4, 8) };
+        btnLogin = new Button { Text = "Войти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
+        btnRegister = new Button { Text = "Регистрация", Dock = DockStyle.Left, Width = 100, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat };
         btnLogin.Click += async (_, _) => await DoLogin(false);
         btnRegister.Click += async (_, _) => await DoLogin(true);
         lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(80, 80, 80) };
         authPanel.Controls.Add(lblIdentity);
         authPanel.Controls.Add(btnRegister);
         authPanel.Controls.Add(btnLogin);
-        authPanel.Controls.Add(btnJoin);
         authPanel.Controls.Add(txtPassword);
         authPanel.Controls.Add(txtUsername);
         Controls.Add(authPanel);
@@ -162,12 +158,47 @@ public sealed class MainForm : Form
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
 
-        if (_settings.ApiToken != "")
+        if (_settings.RefreshToken != "")
         {
+            // Refresh-токен сохранён — молча продлеваем сессию, пароль вводить не нужно.
+            _ = AutoLogin();
+        }
+        else if (_settings.ApiToken != "")
+        {
+            // Старый settings без refresh-токена — пробуем токен.
             _token = _settings.ApiToken;
-            _role = _settings.Role;
             _ = TryAutoConnect();
         }
+    }
+
+    private async Task AutoLogin()
+    {
+        try
+        {
+            var login = await ServerApi.RefreshAsync(_settings.ServerAddress, _settings.RefreshToken);
+            _settings.ApiToken = login.Token;
+            _settings.RefreshToken = login.RefreshToken; // ротация
+            _settings.Username = login.Username;
+            _settings.Save();
+            ApplySession(login.Token, login.Role);
+            await ConnectWs();
+        }
+        catch (Exception ex)
+        {
+            SetHeaderStatus($"Сессия истекла — войдите: {ex.Message}");
+            _settings.ApiToken = "";
+            _settings.RefreshToken = "";
+            _settings.Save();
+        }
+    }
+
+    /// <summary>Применяет сессию: роль берётся только с сервера, в настройках её нет.</summary>
+    private void ApplySession(string token, string role)
+    {
+        _token = token;
+        _role = role;
+        lblIdentity.Text = $"{_settings.Username} ({role})";
+        grpAdmin.Visible = role == "admin";
     }
 
     private async Task TryAutoConnect()
@@ -218,7 +249,7 @@ public sealed class MainForm : Form
         lblVoiceState.Text = "Голос: вы не в канале";
         try { _audio?.Stop(); _audio = null; } catch { }
 
-        if (!_autoReconnect && !_settings.ApiToken.Equals("") && _settings.ApiToken != null)
+        if (!_autoReconnect && _token != "")
         {
             _autoReconnect = true;
             _ = AutoReconnectLoop();
@@ -404,39 +435,6 @@ public sealed class MainForm : Form
         await _ws.SendJsonAsync(new { type = "chat", text });
     }
 
-    private async Task DoJoin()
-    {
-        var username = txtUsername.Text.Trim();
-        if (username.Length == 0)
-        {
-            SetHeaderStatus("Введите имя");
-            return;
-        }
-        _settings.ServerAddress = txtServer.Text.Trim();
-        _settings.Username = username;
-        _settings.Save();
-
-        try
-        {
-            var login = await ServerApi.JoinAsync(_settings.ServerAddress, username);
-            _token = login.Token;
-            _role = login.Role;
-            _settings.ApiToken = login.Token;
-            _settings.Username = login.Username;
-            _settings.Role = login.Role;
-            _settings.Save();
-            lblIdentity.Text = $"{login.Username} ({login.Role})";
-            grpAdmin.Visible = login.Role == "admin";
-            _autoReconnect = false;
-            _reconnectAttempts = 0;
-            await ConnectWs();
-        }
-        catch (Exception ex)
-        {
-            SetHeaderStatus($"Ошибка: {ex.Message}");
-        }
-    }
-
     private async Task DoLogin(bool isRegister)
     {
         var username = txtUsername.Text.Trim();
@@ -462,15 +460,14 @@ public sealed class MainForm : Form
                 }
             }
             var login = await ServerApi.LoginAsync(_settings.ServerAddress, username, password);
-            _token = login.Token;
-            _role = login.Role;
+
+            // Refresh-токен сохраняем — следующий запуск без ввода пароля.
             _settings.ApiToken = login.Token;
-            _settings.Username = login.Username;
-            _settings.Role = login.Role;
+            _settings.RefreshToken = login.RefreshToken;
             _settings.Save();
+
+            ApplySession(login.Token, login.Role);
             txtPassword.Clear();
-            lblIdentity.Text = $"{login.Username} ({login.Role})";
-            grpAdmin.Visible = login.Role == "admin";
             _autoReconnect = false;
             _reconnectAttempts = 0;
             await ConnectWs();

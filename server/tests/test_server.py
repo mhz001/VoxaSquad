@@ -75,24 +75,32 @@ async def main():
             r = await s.post(f"{BASE}/login", json={"username": "bob_test", "password": "wrongwrong"})
             assert r.status == 401
 
-            # -- join without password (guest flow) --
-            r = await s.post(f"{BASE}/join", json={"username": "dave_join"})
-            dave = await r.json()
-            assert r.status == 201 and dave["role"] == "guest", (r.status, dave)
-
-            # re-join an existing guest is idempotent (no password needed)
-            r = await s.post(f"{BASE}/join", json={"username": "dave_join"})
-            assert r.status == 200, (r.status, await r.json())
-
-            # admin cannot join without a password
-            r = await s.post(f"{BASE}/join", json={"username": "alice_test"})
-            assert r.status == 409, (r.status, await r.json())
-
-            # admin token outlives normal tokens (7 days vs 24h)
+            # login issues a refresh token; access tokens are short-lived (24h)
             import jwt as _jwt
-            admin_payload = _jwt.decode(alice_token, "dev-secret-change-me", algorithms=["HS256"])
-            _hours = (admin_payload["exp"] - admin_payload["iat"]) / 3600
-            assert _hours >= 160, (_hours, admin_payload)
+            r = await s.post(f"{BASE}/login", json={"username": "bob_test", "password": "password123"})
+            bob_login = await r.json()
+            assert "refresh_token" in bob_login, bob_login
+            access_payload = _jwt.decode(bob_login["token"], "dev-secret-change-me", algorithms=["HS256"])
+            refresh_payload = _jwt.decode(bob_login["refresh_token"], "dev-secret-change-me", algorithms=["HS256"])
+            assert (access_payload["exp"] - access_payload["iat"]) / 3600 == 24, access_payload
+            assert (refresh_payload["exp"] - refresh_payload["iat"]) / 3600 == 2160, refresh_payload
+            assert access_payload["typ"] == "access" and refresh_payload["typ"] == "refresh"
+
+            # silent re-login: refresh token -> fresh access token
+            r = await s.post(f"{BASE}/auth/refresh", json={"refresh_token": bob_login["refresh_token"]})
+            assert r.status == 200, (r.status, await r.text())
+            refreshed = await r.json()
+            assert "token" in refreshed and "refresh_token" in refreshed
+            r = await s.get(f"{BASE}/me", headers={"Authorization": f"Bearer {refreshed['token']}"})
+            assert r.status == 200, (r.status, await r.text())
+
+            # refresh token must NOT work as an access token
+            r = await s.get(f"{BASE}/me", headers={"Authorization": f"Bearer {bob_login['refresh_token']}"})
+            assert r.status == 401, (r.status, await r.text())
+
+            # access token must NOT work at /auth/refresh
+            r = await s.post(f"{BASE}/auth/refresh", json={"refresh_token": bob_login["token"]})
+            assert r.status == 401, (r.status, await r.text())
 
             # channels seeded
             r = await s.get(f"{BASE}/channels", headers={"Authorization": f"Bearer {alice_token}"})

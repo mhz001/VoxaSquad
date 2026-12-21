@@ -1,12 +1,18 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace VoxaSquad.Client;
 
 public static class ServerApi
 {
     public record UserInfo(int Id, string Username, string Role);
-    public record LoginResult(string Token, string Username, string Role, int Id);
+    public record LoginResult(
+        string Token,
+        [property: JsonPropertyName("refresh_token")] string RefreshToken,
+        string Username,
+        string Role,
+        int Id);
     public record Channel(int Id, string Name);
 
     private static JsonSerializerOptions JsonOpts => new()
@@ -41,15 +47,6 @@ public static class ServerApi
         return res;
     }
 
-    public static async Task<LoginResult> JoinAsync(string addr, string username, CancellationToken ct = default)
-    {
-        using var http = new HttpClient();
-        var res = await http.PostAsJsonAsync(BuildUri(addr, "/join"), new { username }, ct);
-        res.EnsureSuccessStatusCode();
-        var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
-        return body ?? throw new InvalidOperationException("Empty join response");
-    }
-
     public static async Task<LoginResult> LoginAsync(string addr, string username, string password, CancellationToken ct = default)
     {
         using var http = new HttpClient();
@@ -57,6 +54,15 @@ public static class ServerApi
         res.EnsureSuccessStatusCode();
         var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
         return body ?? throw new InvalidOperationException("Empty login response");
+    }
+
+    public static async Task<LoginResult> RefreshAsync(string addr, string refreshToken, CancellationToken ct = default)
+    {
+        using var http = new HttpClient();
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/auth/refresh"), new { refresh_token = refreshToken }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<LoginResult>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty refresh response");
     }
 
     public static async Task<UserInfo> GetMeAsync(string addr, string token, CancellationToken ct = default)

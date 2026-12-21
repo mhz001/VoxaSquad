@@ -1,0 +1,16 @@
+{
+  "autoStart": ["python", "csharp"],
+  "servers": {
+    "python": {
+      "command": "C:/Users/Admin/AppData/Local/pi-node/current/node.exe",
+      "args": [
+        "C:/Users/Admin/AppData/Local/pi-node/current/node_modules/pyright/langserver.index.js",
+        "--stdio"
+      ]
+    },
+    "csharp": {
+      "command": "C:/Users/Admin/.dotnet/tools/csharp-ls.exe",
+      "args": []
+    }
+  }
+}

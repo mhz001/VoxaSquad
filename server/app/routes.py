@@ -4,7 +4,7 @@ from functools import wraps
 
 from aiohttp import web
 
-from . import auth, config, db as db_module
+from . import auth, db as db_module
 from . import ws as ws_module
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
@@ -23,7 +23,7 @@ def require_auth(handler):
     @wraps(handler)
     async def wrapper(request):
         payload = bearer_user(request)
-        if payload is None:
+        if payload is None or payload.get("typ") != "access":
             return web.json_response({"error": "unauthorized"}, status=401)
         request["user"] = payload
         return await handler(request)
@@ -84,47 +84,44 @@ async def handle_login(request):
     if user is None or not auth.verify_password(user["password_hash"], password):
         return web.json_response({"error": "invalid credentials"}, status=401)
 
-    expire_hours = (
-        config.ADMIN_JWT_EXPIRE_HOURS if user["role"] == "admin" else None
-    )
-    token = auth.create_token(user["id"], user["username"], user["role"], expire_hours=expire_hours)
+    token = auth.create_token(user["id"], user["username"], user["role"])
+    refresh = auth.create_refresh_token(user["id"])
     return web.json_response(
-        {"token": token, "username": user["username"], "role": user["role"], "id": user["id"]}
+        {
+            "token": token,
+            "refresh_token": refresh,
+            "username": user["username"],
+            "role": user["role"],
+            "id": user["id"],
+        }
     )
 
 
-async def handle_join(request):
-    """Join the server without a password.
-
-    Guests/members: join freely by name (no password).
-    Admin: must use /login with the password.
-    """
+async def handle_refresh(request):
+    """Exchange a refresh token for a fresh access token (silent re-login)."""
     try:
         body = await request.json()
     except Exception:
         return web.json_response({"error": "invalid JSON"}, status=400)
 
-    username = body.get("username", "").strip()
-    if not NAME_RE.match(username):
-        return web.json_response(
-            {"error": "username must be 3-32 chars [A-Za-z0-9_-]"}, status=400
-        )
+    payload = auth.decode_token(body.get("refresh_token", ""))
+    if payload is None or payload["typ"] != "refresh":
+        return web.json_response({"error": "invalid refresh token"}, status=401)
 
-    user = await db_module.db.get_user_by_username(username)
-    if user is not None and user["role"] == "admin":
-        return web.json_response(
-            {"error": "admin accounts must use password login"}, status=409
-        )
+    user = await db_module.db.get_user_by_id(payload["user_id"])
     if user is None:
-        user = await db_module.db.create_guest_user(username)
-        status = 201
-    else:
-        status = 200
+        return web.json_response({"error": "user not found"}, status=401)
 
     token = auth.create_token(user["id"], user["username"], user["role"])
+    refresh = auth.create_refresh_token(user["id"])  # rotate
     return web.json_response(
-        {"token": token, "username": user["username"], "role": user["role"], "id": user["id"]},
-        status=status,
+        {
+            "token": token,
+            "refresh_token": refresh,
+            "username": user["username"],
+            "role": user["role"],
+            "id": user["id"],
+        }
     )
 
 

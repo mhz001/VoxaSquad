@@ -21,7 +21,7 @@ def make_app():
 
     app.router.add_post("/register", routes.handle_register)
     app.router.add_post("/login", routes.handle_login)
-    app.router.add_post("/join", routes.handle_join)
+    app.router.add_post("/auth/refresh", routes.handle_refresh)
     app.router.add_get("/channels", routes.require_auth(routes.handle_channels))
     app.router.add_get("/me", routes.require_auth(routes.handle_me))
     app.router.add_post(
