@@ -34,6 +34,8 @@ public sealed class MainForm : Form
     private Button btnSend = null!;
     private Button btnVoice = null!;
     private Label lblVoiceState = null!;
+    private ProgressBar pbrMic = null!;
+    private DateTime _lastLevelUi = DateTime.MinValue;
     private GroupBox grpAdmin = null!;
     private TextBox txtPromoteTarget = null!;
     private Button btnPromote = null!;
@@ -147,8 +149,10 @@ public sealed class MainForm : Form
         var voiceRow = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(8, 8, 8, 8) };
         btnVoice = new Button { Dock = DockStyle.Left, Text = "🎤 Присоединиться к голосу", Width = 220, Height = 34, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         btnVoice.Click += (_, _) => ToggleVoice();
+        pbrMic = new ProgressBar { Dock = DockStyle.Right, Width = 150, Height = 20, Style = ProgressBarStyle.Continuous, Margin = new Padding(8, 7, 0, 0) };
         lblVoiceState = new Label { Dock = DockStyle.Fill, AutoSize = false, ForeColor = Color.FromArgb(200, 200, 200), Text = "Голос: вы не в канале", Font = new Font("Segoe UI", 10f), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0) };
         voiceRow.Controls.Add(lblVoiceState);
+        voiceRow.Controls.Add(pbrMic);
         voiceRow.Controls.Add(btnVoice);
 
         bottom.Controls.Add(sendRow);
@@ -330,7 +334,10 @@ public sealed class MainForm : Form
                     if (msg.TryGetProperty("history", out var history))
                     {
                         rtbChat.Clear();
-                        foreach (var m in history.EnumerateArray()) AppendChatLine(m);
+                        int count = 0;
+                        foreach (var m in history.EnumerateArray()) { AppendChatLine(m); count++; }
+                        if (count == 0)
+                            AppendSystemLine($"— Вы в канале «{_currentChannelName}». История пуста — напишите сообщение. —");
                     }
                 });
                 break;
@@ -365,6 +372,17 @@ public sealed class MainForm : Form
         {
             if (_audio != null && _voiceJoined) _audio.OnInboundFrame(payload);
         }));
+    }
+
+    /// <summary>Сервисная строка (приглушённый цвет) — подтверждения действий, не история чата.</summary>
+    private void AppendSystemLine(string text)
+    {
+        rtbChat.SelectionStart = rtbChat.TextLength;
+        rtbChat.SelectionLength = 0;
+        rtbChat.SelectionColor = Color.FromArgb(120, 128, 135);
+        rtbChat.AppendText(text + "\r\n");
+        rtbChat.SelectionColor = rtbChat.ForeColor;
+        rtbChat.ScrollToCaret();
     }
 
     private void AppendChatLine(JsonElement msg)
@@ -437,28 +455,63 @@ public sealed class MainForm : Form
             _audio = null;
             _voiceJoined = false;
             btnVoice.Text = "🎤 Присоединиться к голосу";
+            pbrMic.Value = 0;
+            lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
             lblVoiceState.Text = "Голос: вы не в канале";
+            return;
+        }
+        if (_currentChannelId == 0)
+        {
+            ShowVoiceError("Сначала выберите канал");
+            return;
+        }
+        if (!_ws.IsConnected)
+        {
+            ShowVoiceError("Нет соединения с сервером — голос не будет транслироваться");
             return;
         }
         try
         {
-            if (_currentChannelId == 0)
-            {
-                SetStatusBar("Сначала выберите канал");
-                return;
-            }
             _audio = new AudioPipeline(_ws);
+            _audio.OnLevel += OnMicLevel;
             _audio.Start();
             _voiceJoined = true;
             btnVoice.Text = "🎤 Покинуть голос";
-            lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}»";
+            lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
+            lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}» — тишина";
             SetStatusBar($"Вы в голосовом канале «{_currentChannelName}»");
         }
         catch (Exception ex)
         {
-            SetStatusBar($"Ошибка аудио: {ex.Message}");
+            ShowVoiceError($"Ошибка аудио: {ex.Message}");
             _voiceJoined = false;
         }
+    }
+
+    private void ShowVoiceError(string text)
+    {
+        BeginInvoke(() =>
+        {
+            lblVoiceState.ForeColor = Color.FromArgb(240, 90, 90);
+            lblVoiceState.Text = $"Голос: {text}";
+        });
+        SetStatusBar(text);
+    }
+
+    /// <summary>VU-индикатор: показывает, идёт ли речь с микрофона (троттлинг ~16 к/с).</summary>
+    private void OnMicLevel(float level)
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastLevelUi).TotalMilliseconds < 60) return;
+        _lastLevelUi = now;
+        BeginInvoke(() =>
+        {
+            if (!_voiceJoined || _audio == null) return;
+            pbrMic.Value = Math.Min(100, (int)(level * 100));
+            lblVoiceState.Text = level > 0.1f
+                ? $"Голос: 🎤 вы говорите — «{_currentChannelName}»"
+                : $"Голос: 🔊 в канале «{_currentChannelName}» — тишина";
+        });
     }
 
     private async Task SendMessage()

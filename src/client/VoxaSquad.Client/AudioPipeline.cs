@@ -31,6 +31,9 @@ public sealed class AudioPipeline : IDisposable
     public bool IsCapturing => _capture?.CaptureState == CaptureState.Capturing;
     public bool IsPlaying => _output != null;
 
+    /// <summary>Уровень передаваемого аудио (RMS 0..1, после шумодава) — для VU-индикатора.</summary>
+    public event Action<float>? OnLevel;
+
     public AudioPipeline(WsClient ws)
     {
         _ws = ws;
@@ -101,6 +104,12 @@ public sealed class AudioPipeline : IDisposable
                 _rnnoise.Process(chunkArr, 0, RnnoiseFrame, outArr, 0);
                 chunkArr = outArr;
             }
+
+            // RMS по тому, что реально уходит в кодировщик (после шумодава)
+            double sumSq = 0;
+            for (int i = 0; i < chunk; i++) sumSq += (double)chunkArr[i] * chunkArr[i];
+            float rms = (float)Math.Sqrt(sumSq / chunk) / short.MaxValue;
+            OnLevel?.Invoke(Math.Min(1f, rms * 8f));
 
             int room = Math.Min(FrameSamples - _accumulatedSamples, chunk);
             Array.Copy(chunkArr, 0, _accum, _accumulatedSamples, room);
