@@ -114,5 +114,14 @@ public static class ServerApi
         res.EnsureSuccessStatusCode();
     }
 
+    public static async Task<Channel> CreateChannelAsync(string addr, string token, string name, CancellationToken ct = default)
+    {
+        using var http = new HttpClient { DefaultRequestHeaders = { { "Authorization", $"Bearer {token}" } } };
+        var res = await http.PostAsJsonAsync(BuildUri(addr, "/admin/create-channel"), new { name }, ct);
+        res.EnsureSuccessStatusCode();
+        var body = await res.Content.ReadFromJsonAsync<Channel>(JsonOpts, ct);
+        return body ?? throw new InvalidOperationException("Empty create-channel response");
+    }
+
     private record ChannelsResponse(List<Channel> Channels);
 }

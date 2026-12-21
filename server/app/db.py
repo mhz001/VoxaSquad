@@ -144,6 +144,14 @@ class Database:
         await self.conn.commit()
         return True
 
+    async def create_channel(self, name):
+        """Create a new channel; returns the fresh row."""
+        cur = await self.conn.execute(
+            "INSERT INTO channels(name, created_at) VALUES (?, ?)", (name, time.time())
+        )
+        await self.conn.commit()
+        return await self.get_channel(cur.lastrowid)
+
     # -- channels --
     async def list_channels(self):
         cur = await self.conn.execute("SELECT id, name FROM channels ORDER BY id")

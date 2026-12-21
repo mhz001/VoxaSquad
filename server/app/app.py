@@ -40,6 +40,10 @@ def make_app():
         "/admin/delete-channel",
         routes.require_auth(routes.require_admin(routes.handle_delete_channel)),
     )
+    app.router.add_post(
+        "/admin/create-channel",
+        routes.require_auth(routes.require_admin(routes.handle_create_channel)),
+    )
     app.router.add_get("/ws", ws_module.ws_handler)
     return app
 

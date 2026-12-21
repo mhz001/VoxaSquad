@@ -299,6 +299,23 @@ async def main():
             )
             assert r.status == 409, r.status
 
+            # create channel: admin only; guest forbidden
+            r = await s.post(
+                f"{BASE}/admin/create-channel",
+                headers={"Authorization": f"Bearer {carol_token}"},
+                json={"name": "запрещённый"},
+            )
+            assert r.status == 403, r.status
+            r = await s.post(
+                f"{BASE}/admin/create-channel",
+                headers={"Authorization": f"Bearer {alice_token}"},
+                json={"name": "новый канал"},
+            )
+            assert r.status == 201, r.status
+            created = await r.json()
+            chans = (await (await s.get(f"{BASE}/channels", headers={"Authorization": f"Bearer {alice_token}"})).json())["channels"]
+            assert any(c["id"] == created["id"] and c["name"] == "новый канал" for c in chans), chans
+
         print("ALL TESTS PASSED")
     finally:
         proc.kill()

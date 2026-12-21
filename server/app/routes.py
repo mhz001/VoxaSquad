@@ -234,6 +234,30 @@ async def handle_channels(request):
     return web.json_response({"channels": await db_module.db.list_channels()})
 
 
+async def handle_create_channel(request):
+    """Admin creates a channel (default name supplied by client). Broadcasts to all."""
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON"}, status=400)
+
+    name = str(body.get("name", "")).strip() or "новый канал"
+    if len(name) > 64:
+        return web.json_response({"error": "name too long (max 64 chars)"}, status=400)
+
+    channel = await db_module.db.create_channel(name)
+    if channel is None:
+        return web.json_response({"error": "create failed"}, status=500)
+    try:
+        await ws_module.broadcast_global_json({
+            "type": "channel_created",
+            "channel": {"id": channel["id"], "name": channel["name"]},
+        })
+    except Exception:
+        pass
+    return web.json_response(channel, status=201)
+
+
 async def handle_delete_channel(request):
     """Admin deletes a channel. First channel and the last remaining one are undeletable."""
     try:

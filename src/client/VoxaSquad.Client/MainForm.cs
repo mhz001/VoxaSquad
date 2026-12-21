@@ -33,6 +33,7 @@ public sealed class MainForm : Form
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
     private ListBox lstUsers = null!;
+    private Button btnCreateChannel = null!;
     private readonly Dictionary<int, List<(string Username, string Role, int Protected)>> _channelUsers = new();
     private List<(string Username, string Role, int Protected, int ChannelId)>? _allOnline;
     private Label lblIdentity = null!;
@@ -63,6 +64,7 @@ public sealed class MainForm : Form
         Height = 720;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9.5f);
+        BackColor = Color.FromArgb(24, 26, 29); // единая тёмная тема
 
         // Root layout: единый TableLayoutPanel вместо Dock-стеков формы —
         // детерминированные ячейки, никаких перекрытий (Dock-стек ломал main).
@@ -87,7 +89,7 @@ public sealed class MainForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var headerServerLabel = new Label { Text = "Сервер:", ForeColor = Color.Gainsboro, AutoSize = true, Margin = new Padding(8, 12, 4, 0), Font = new Font("Segoe UI", 9f) };
-        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(0, 6, 6, 6) };
+        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(0, 6, 6, 6), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
         lblHeaderStatus = new Label { AutoSize = true, ForeColor = Color.Gainsboro, Margin = new Padding(0, 12, 10, 0), TextAlign = ContentAlignment.MiddleLeft };
         lblHeaderStatus.Text = "Не подключено";
         header.Controls.Add(headerServerLabel, 0, 0);
@@ -97,16 +99,16 @@ public sealed class MainForm : Form
         _rootLayout.Controls.Add(header, 0, 0);
 
         // auth panel
-        var authPanel = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(248, 249, 250) };
-        txtUsername = new TextBox { PlaceholderText = "username", Dock = DockStyle.Left, Width = 140, Margin = new Padding(8, 12, 4, 8) };
-        txtPassword = new TextBox { PlaceholderText = "password (8+)", UseSystemPasswordChar = true, Dock = DockStyle.Left, Width = 140, Margin = new Padding(4, 12, 4, 8) };
+        var authPanel = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(33, 37, 41) };
+        txtUsername = new TextBox { PlaceholderText = "username", Dock = DockStyle.Left, Width = 140, Margin = new Padding(8, 12, 4, 8), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
+        txtPassword = new TextBox { PlaceholderText = "password (8+)", UseSystemPasswordChar = true, Dock = DockStyle.Left, Width = 140, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
         btnLogin = new Button { Text = "Войти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
-        btnRegister = new Button { Text = "Регистрация", Dock = DockStyle.Left, Width = 100, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat };
+        btnRegister = new Button { Text = "Регистрация", Dock = DockStyle.Left, Width = 100, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
         btnLogin.Click += async (_, _) => await DoLogin(false);
         btnRegister.Click += async (_, _) => await DoLogin(true);
-        btnLogout = new Button { Text = "Выйти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat, Visible = false };
+        btnLogout = new Button { Text = "Выйти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat, Visible = false, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
         btnLogout.Click += (_, _) => DoLogout();
-        lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(80, 80, 80) };
+        lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(200, 200, 200) };
         authPanel.Controls.Add(lblIdentity);
         authPanel.Controls.Add(btnLogout);
         authPanel.Controls.Add(btnRegister);
@@ -116,14 +118,22 @@ public sealed class MainForm : Form
         _rootLayout.SetColumnSpan(authPanel, 3);
         _rootLayout.Controls.Add(authPanel, 0, 1);
 
-        // channels (left)
-        lstChannels = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+        // channels (left) + create button under the list
+        lstChannels = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230) };
         lstChannels.SelectedIndexChanged += async (_, _) => await OnChannelSelected();
         lstChannels.MouseUp += OnChannelMouseUp;
-        _rootLayout.Controls.Add(lstChannels, 0, 2);
+
+        var leftCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0), Padding = new Padding(0) };
+        leftCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        leftCol.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));
+        btnCreateChannel = new Button { Dock = DockStyle.Fill, Text = "＋ Создать канал", BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), FlatStyle = FlatStyle.Flat, Visible = false };
+        btnCreateChannel.Click += async (_, _) => await CreateChannelViaButton();
+        leftCol.Controls.Add(lstChannels, 0, 0);
+        leftCol.Controls.Add(btnCreateChannel, 0, 1);
+        _rootLayout.Controls.Add(leftCol, 0, 2);
 
         // status bar (bottom-most)
-        lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
+        lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(33, 37, 41) };
         _rootLayout.SetColumnSpan(lblStatusBar, 3);
         _rootLayout.Controls.Add(lblStatusBar, 0, 3);
 
@@ -207,8 +217,8 @@ public sealed class MainForm : Form
         main.Controls.Add(bottom, 0, 2);
 
         // participants (right column): channel members; admin sees everyone online
-        var usersPanel = new GroupBox { Text = "Участники", Dock = DockStyle.Fill };
-        lstUsers = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
+        var usersPanel = new GroupBox { Text = "Участники", Dock = DockStyle.Fill, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230) };
+        lstUsers = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230) };
         lstUsers.MouseUp += OnUserMouseUp;
         usersPanel.Controls.Add(lstUsers);
 
@@ -272,6 +282,7 @@ public sealed class MainForm : Form
         _role = role;
         _actorProtected = actorProtected;
         lblIdentity.Text = $"{_settings.Username} ({role})";
+        btnCreateChannel.Visible = role == "admin";
         SetAuthVisible(false);
     }
 
@@ -304,6 +315,7 @@ public sealed class MainForm : Form
         _voiceJoined = false;
         _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
         lblIdentity.Text = "";
+        btnCreateChannel.Visible = false;
         lblChannelTitle.Text = "Канал: —";
         rtbChat.Clear();
         pbrMic.Value = 0;
@@ -413,7 +425,10 @@ public sealed class MainForm : Form
                     _role = u.GetProperty("role").GetString() ?? "";
                     _actorProtected = u.TryGetProperty("protected", out var pr) && pr.GetInt32() == 1;
                     var uname = u.GetProperty("username").GetString() ?? "";
-                    BeginInvoke(() => lblIdentity.Text = $"{uname} ({_role})");
+                    BeginInvoke(() => {
+                        lblIdentity.Text = $"{uname} ({_role})";
+                        btnCreateChannel.Visible = _role == "admin";
+                    });
                 }
                 if (msg.TryGetProperty("channels", out var chans))
                 {
@@ -467,6 +482,15 @@ public sealed class MainForm : Form
                 {
                     _allOnline = ParseAll(ausers);
                     BeginInvoke(() => RenderUsers());
+                }
+                break;
+            case "channel_created":
+                if (msg.TryGetProperty("channel", out var chEl))
+                {
+                    var cid = chEl.GetProperty("id").GetInt32();
+                    var cname = chEl.GetProperty("name").GetString() ?? "";
+                    _channels.Add(new ServerApi.Channel(cid, cname));
+                    BeginInvoke(() => RenderChannelList());
                 }
                 break;
             case "channel_deleted":
@@ -850,6 +874,19 @@ public sealed class MainForm : Form
         }
         if (menu.Items.Count == 0) return;
         menu.Show(lstChannels, e.Location);
+    }
+
+    private async Task CreateChannelViaButton()
+    {
+        try
+        {
+            var ch = await ServerApi.CreateChannelAsync(_settings.ServerAddress, _token, "новый канал");
+            SetStatusBar($"Канал создан: {ch.Name} — переименуйте его по правому клику");
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка создания канала: {ex.Message}");
+        }
     }
 
     private async Task RenameViaMenu()
