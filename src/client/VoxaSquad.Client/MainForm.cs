@@ -29,6 +29,7 @@ public sealed class MainForm : Form
     private Button btnLogout = null!;
     private bool _autoConnectStarted = false;
     private bool _suppressJoin = false;
+    private TableLayoutPanel _rootLayout = null!;
     private Label lblIdentity = null!;
     private ListBox lstChannels = null!;
     private Label lblChannelTitle = null!;
@@ -60,6 +61,20 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9.5f);
 
+        // Root layout: единый TableLayoutPanel вместо Dock-стеков формы —
+        // детерминированные ячейки, никаких перекрытий (Dock-стек ломал main).
+        _rootLayout = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5,
+            Margin = new Padding(0), Padding = new Padding(0),
+        };
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
+        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));   // header
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));   // auth
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // list | main
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0f));    // admin (0 пока не админ)
+        _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));   // status
+
         // header (TableLayoutPanel — стабильная раскладка, без наездов Dock-стека)
         var header = new TableLayoutPanel {
             Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(33, 37, 41),
@@ -75,7 +90,8 @@ public sealed class MainForm : Form
         header.Controls.Add(headerServerLabel, 0, 0);
         header.Controls.Add(txtServer, 1, 0);
         header.Controls.Add(lblHeaderStatus, 2, 0);
-        Controls.Add(header);
+        _rootLayout.SetColumnSpan(header, 2);
+        _rootLayout.Controls.Add(header, 0, 0);
 
         // auth panel
         var authPanel = new Panel { Dock = DockStyle.Top, Height = 52, BackColor = Color.FromArgb(248, 249, 250) };
@@ -94,15 +110,16 @@ public sealed class MainForm : Form
         authPanel.Controls.Add(btnLogin);
         authPanel.Controls.Add(txtPassword);
         authPanel.Controls.Add(txtUsername);
-        Controls.Add(authPanel);
+        _rootLayout.SetColumnSpan(authPanel, 2);
+        _rootLayout.Controls.Add(authPanel, 0, 1);
 
         // channels (left)
-        lstChannels = new ListBox { Dock = DockStyle.Left, Width = 210, BorderStyle = BorderStyle.FixedSingle };
+        lstChannels = new ListBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
         lstChannels.SelectedIndexChanged += async (_, _) => await OnChannelSelected();
-        Controls.Add(lstChannels);
+        _rootLayout.Controls.Add(lstChannels, 0, 2);
 
         // admin panel (bottom)
-        grpAdmin = new GroupBox { Text = "Админ", Dock = DockStyle.Bottom, Height = 104, Visible = false, Padding = new Padding(8) };
+        grpAdmin = new GroupBox { Text = "Админ", Dock = DockStyle.Fill, Visible = false, Padding = new Padding(8) };
         txtPromoteTarget = new TextBox { Text = "", Dock = DockStyle.Fill, PlaceholderText = "имя гостя" };
         btnPromote = new Button { Text = "Повысить", Dock = DockStyle.Fill, BackColor = Color.FromArgb(23, 162, 184), ForeColor = Color.White, FlatStyle = FlatStyle.Flat };
         btnPromote.Click += async (_, _) => await PromoteTarget();
@@ -126,11 +143,13 @@ public sealed class MainForm : Form
         adminMain.Controls.Add(txtRenameName, 0, 1);
         adminMain.Controls.Add(btnRename, 2, 1);
         grpAdmin.Controls.Add(adminMain);
-        Controls.Add(grpAdmin);
+        _rootLayout.SetColumnSpan(grpAdmin, 2);
+        _rootLayout.Controls.Add(grpAdmin, 0, 3);
 
         // status bar (bottom-most)
-        lblStatusBar = new Label { Dock = DockStyle.Bottom, Height = 24, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
-        Controls.Add(lblStatusBar);
+        lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(80, 80, 80), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(248, 249, 250) };
+        _rootLayout.SetColumnSpan(lblStatusBar, 2);
+        _rootLayout.Controls.Add(lblStatusBar, 0, 4);
 
         // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
         var main = new TableLayoutPanel {
@@ -194,9 +213,8 @@ public sealed class MainForm : Form
         main.Controls.Add(rtbChat, 0, 1);
         main.Controls.Add(bottom, 0, 2);
 
-        Controls.Add(main); // fill last
-
-        Resize += (_, _) => { };
+        _rootLayout.Controls.Add(main, 1, 2);
+        Controls.Add(_rootLayout);
     }
 
     #region session
@@ -254,6 +272,7 @@ public sealed class MainForm : Form
         _role = role;
         lblIdentity.Text = $"{_settings.Username} ({role})";
         grpAdmin.Visible = role == "admin";
+        _rootLayout.RowStyles[3].Height = role == "admin" ? 104f : 0f;
         SetAuthVisible(false);
     }
 
@@ -284,6 +303,7 @@ public sealed class MainForm : Form
         _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
         lblIdentity.Text = "";
         grpAdmin.Visible = false;
+        _rootLayout.RowStyles[3].Height = 0f;
         lblChannelTitle.Text = "Канал: —";
         rtbChat.Clear();
         pbrMic.Value = 0;
