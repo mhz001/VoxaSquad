@@ -24,14 +24,18 @@ python3 -m venv /opt/voxa
 
 ## 2. Код сервера
 
-С ПК (адрес роутера свой):
+С ПК (адрес роутера свой). **`__pycache__` не копируем** — это .pyc от dev-машины
+(другая версия Python и архитектура); на роутере они игнорируются, но тащить их незачем:
 
 ```sh
-ssh root@<router> 'mkdir -p /opt/voxa/server'
-scp -r server/app root@<router>:/opt/voxa/server/
+ssh root@<router> 'mkdir -p /opt/voxa/server/app'
+scp server/app/*.py root@<router>:/opt/voxa/server/app/
 ```
 
-Копируется только `server/app` (код ~100 КБ); `.venv` и тесты на роутер не нужны.
+Альтернатива одним махом с исключением кеша:
+`tar -c --exclude=__pycache__ -C server app | ssh root@<router> 'tar -x -C /opt/voxa/server'`
+
+Копируется только код `server/app` (~100 КБ); `.venv`, тесты и кеш на роутер не нужны.
 
 ## 3. Секрет JWT — ОБЯЗАТЕЛЬНО заменить плейсхолдер
 
@@ -120,7 +124,7 @@ curl -i http://<router>:56921/channels
 ## 9. Обновления
 
 ```sh
-scp -r server/app root@<router>:/opt/voxa/server/   # заменить код
+scp server/app/*.py root@<router>:/opt/voxa/server/app/   # заменить код (без __pycache__)
 /etc/init.d/voxa restart
 ```
 
