@@ -146,6 +146,30 @@ fw4 print | grep -n 56921        # или: nft list ruleset | grep 56921
 Напоминание: клиенты в LAN ходят на router IP:56921 **без** WAN-правила — правило нужен только
 для доступа извне (или вместо него — WireGuard-туннель).
 
+### «connection refused» с LAN-ПК (клиент не может подключиться к router IP)
+
+Отказ (а не таймаут) = на роутере **никто не слушает 56921**: сервис не запущен или упал на старте.
+Диагностика по порядку:
+
+```sh
+ps | grep -i voxa | grep -v grep          # процесс жив?
+netstat -lntp | grep 56921                # порт слушается? (busybox netstat)
+logread | tail -30                        # что писал procd/сервер
+```
+
+Если пусто/упал — запуск вручную и смотреть traceback напрямую:
+
+```sh
+cd /opt/voxa/server
+/opt/voxa/bin/python -m app               # Ctrl+C для остановки
+```
+
+Типичные причины:
+- сервис не включён: `/etc/init.d/voxa enable && /etc/init.d/voxa start`
+- pip install упал (компиляция aiohttp) → ModuleNotFoundError при ручном запуске
+- неверный путь python в init.d (command должен быть /opt/voxa/bin/python)
+- порт занят чем-то другим на роутере
+
 ## 9. Обновления
 
 ```sh
