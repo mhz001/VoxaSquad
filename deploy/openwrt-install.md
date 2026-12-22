@@ -42,7 +42,7 @@ scp server/app/*.py root@<router>:/opt/voxa/server/app/
 Альтернатива одним махом с исключением кеша:
 `tar -c --exclude=__pycache__ -C server app | ssh root@<router> 'tar -x -C /opt/voxa/server'`
 
-Копируется только код `server/app` (~100 КБ); `.venv`, тесты и кеш на роутер не нужны.
+Копируется только код `server/app` (~100 КБ); venv с dev-машины, тесты и кеш на роутер не нужны.
 
 ## 3. Секрет JWT — ОБЯЗАТЕЛЬНО заменить плейсхолдер
 
@@ -64,7 +64,7 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 ```sh
 #!/bin/sh
 cd /opt/voxa/server || exit 1
-exec /opt/voxa/.venv/bin/python -m app
+exec /opt/voxa/bin/python -m app
 ```
 
 ## 5. Сервис procd (init.d)
