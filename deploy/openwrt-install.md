@@ -17,7 +17,9 @@ apk update
 apk add python3 python3-dev gcc python3-venv python3-pip
 
 python3 -m venv /opt/voxa
-/opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite passlib pyjwt
+/opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite argon2-cffi pyjwt
+# состав должен совпадать с server/requirements.txt (пины там); passlib НЕ нужен —
+# код использует argon2-cffi (импорт `from argon2 import PasswordHasher`)
 ```
 
 Нюансы OpenWrt:
@@ -166,7 +168,9 @@ cd /opt/voxa/server
 
 Типичные причины:
 - сервис не включён: `/etc/init.d/voxa enable && /etc/init.d/voxa start`
-- pip install упал (компиляция aiohttp) → ModuleNotFoundError при ручном запуске
+- pip install упал (компиляция C-расширений aiohttp/argon2-cffi на musl) →
+  ModuleNotFoundError при ручном запуске; gcc + python3-dev уже стоят, компиляция
+  единоразовая — смотри вывод pip, если упала
 - неверный путь python в init.d (command должен быть /opt/voxa/bin/python)
 - порт занят чем-то другим на роутере
 
