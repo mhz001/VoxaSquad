@@ -127,6 +127,11 @@ class Database:
         await self.conn.commit()
         return await self.get_user_by_id(row["id"])
 
+    async def update_password_hash(self, user_id, password_hash):
+        """Store a new password hash (legacy-format upgrade on login)."""
+        await self.conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+        await self.conn.commit()
+
     async def count_channels(self):
         async with self.conn.execute("SELECT COUNT(*) FROM channels") as cur:
             row = await cur.fetchone()

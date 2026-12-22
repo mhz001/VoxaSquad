@@ -8,7 +8,8 @@ RAM ~1 ГБ, overlay ~7 ГБ. Серверу хватает ~50 МБ RAM и ~40 
 В репозитории OpenWrt **нет пакета aiohttp** (`apk search aiohttp` пуст), а он тянет C-расширения
 (multidict/yarl/frozenlist). Поэтому aiohttp ставится pip'ом из sdist и один раз компилируется на
 устройстве (quad-core A53 @2 GHz — пара минут, единоразово). Остальные зависимости
-(aiosqlite, passlib, PyJWT) — чистый Python, ставятся без компиляции.
+(aiosqlite, PyJWT) — чистый Python, ставятся без компиляции. Хешинг паролей —
+hashlib.scrypt из stdlib: нативных модулей для auth нет вообще.
 
 ## 1. Пакеты и venv
 
@@ -17,9 +18,9 @@ apk update
 apk add python3 python3-dev gcc python3-venv python3-pip
 
 python3 -m venv /opt/voxa
-/opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite argon2-cffi pyjwt
-# состав должен совпадать с server/requirements.txt (пины там); passlib НЕ нужен —
-# код использует argon2-cffi (импорт `from argon2 import PasswordHasher`)
+/opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite pyjwt
+# состав совпадает с server/requirements.txt; argon2-cffi больше НЕ нужен —
+# хешинг паролей на hashlib.scrypt из stdlib (ноль нативных модулей для auth)
 ```
 
 Нюансы OpenWrt:
@@ -168,9 +169,9 @@ cd /opt/voxa/server
 
 Типичные причины:
 - сервис не включён: `/etc/init.d/voxa enable && /etc/init.d/voxa start`
-- pip install упал (компиляция C-расширений aiohttp/argon2-cffi на musl) →
-  ModuleNotFoundError при ручном запуске; gcc + python3-dev уже стоят, компиляция
-  единоразовая — смотри вывод pip, если упала
+- pip install упал (компиляция C-расширений aiohttp на musl) → ModuleNotFoundError
+  при ручном запуске; gcc + python3-dev уже стоят, компиляция единоразовая —
+  смотри вывод pip, если упала. Для auth нативных модулей нет вообще (scrypt из stdlib)
 - неверный путь python в init.d (command должен быть /opt/voxa/bin/python)
 - порт занят чем-то другим на роутере
 

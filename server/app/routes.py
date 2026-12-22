@@ -84,6 +84,10 @@ async def handle_login(request):
     if user is None or not auth.verify_password(user["password_hash"], password):
         return web.json_response({"error": "invalid credentials"}, status=401)
 
+    # Upgrade legacy hash format (argon2 -> scrypt) on successful login.
+    if auth.needs_rehash(user["password_hash"]):
+        await db_module.db.update_password_hash(user["id"], auth.hash_password(password))
+
     token = auth.create_token(user["id"], user["username"], user["role"])
     refresh = auth.create_refresh_token(user["id"])
     return web.json_response(

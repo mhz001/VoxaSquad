@@ -1,25 +1,84 @@
 """Password hashing and JWT helpers."""
+import hashlib
+import hmac
+import os
 import time
 
 import jwt
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHash, VerificationError
 
 from . import config
 
-_hasher = PasswordHasher()
+# Memory-hard KDF из стандартной библиотеки (hashlib.scrypt) — без нативных
+# зависимостей: сервер ставится на musl/OpenWrt без компиляции C-расширений
+# для хешинга паролей. Параметры ~ эквивалентны прежнему argon2id по стойкости,
+# но память 16 МБ на верификацию (легче дефолтного argon2 с его 64 МБ).
+_SCRYPT_N = 2 ** 14
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    salt = os.urandom(16)
+    dk = hashlib.scrypt(
+        password.encode(),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        dklen=_SCRYPT_DKLEN,
+        maxmem=_SCRYPT_MAXMEM,
+    )
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${salt.hex()}${dk.hex()}"
 
 
-def verify_password(password_hash: str, password: str) -> bool:
+def _verify_scrypt(password_hash: str, password: str) -> bool:
     try:
-        _hasher.verify(password_hash, password)
+        _, n, r, p, salt_hex, dk_hex = password_hash.split("$")
+        if (int(n), int(r), int(p)) != (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P):
+            return False
+        expected = bytes.fromhex(dk_hex)
+        dk = hashlib.scrypt(
+            password.encode(),
+            salt=bytes.fromhex(salt_hex),
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
+            maxmem=_SCRYPT_MAXMEM,
+        )
+        return hmac.compare_digest(dk, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def _verify_argon2(password_hash: str, password: str) -> bool:
+    """Legacy-хэши старого сервера (argon2id). Проверяются только если модуль
+    установлен на машине сервера; при успешном логине хэш рехашится в scrypt."""
+    try:
+        from argon2 import PasswordHasher
+        from argon2.exceptions import InvalidHash, VerificationError
+    except ImportError:
+        return False
+    try:
+        PasswordHasher().verify(password_hash, password)
         return True
     except (VerificationError, InvalidHash):
         return False
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    if password_hash.startswith("scrypt$"):
+        return _verify_scrypt(password_hash, password)
+    if password_hash.startswith("$argon2"):
+        return _verify_argon2(password_hash, password)
+    return False
+
+
+def needs_rehash(password_hash: str) -> bool:
+    """True для хэшей в устаревшем формате (argon2) — апгрейд при следующем логине."""
+    return not password_hash.startswith("scrypt$")
 
 
 def create_token(user_id: int, username: str, role: str, token_type: str = "access") -> str:

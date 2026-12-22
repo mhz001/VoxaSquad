@@ -89,7 +89,7 @@ server/
   app/
     config.py     # конфиг
     db.py         # SQLite (aiosqlite): users, channels, messages
-    auth.py       # argon2id + JWT
+    auth.py       # scrypt (stdlib hashlib) + JWT
     routes.py     # HTTP handlers + auth middleware
     ws.py         # WebSocket handlers
     app.py        # app factory + lifecycle
