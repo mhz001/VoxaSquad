@@ -80,7 +80,7 @@ start_service() {
     procd_open_instance
     procd_set_param command /opt/voxa/start.sh
     procd_set_param env VOXA_HOST=0.0.0.0 VOXA_PORT=56921 \
-        VOXA_DB=/opt/voxa/voxa.db VOXA_JWT_SECRET=<ВСТАВИТЬ_СГЕНЕРИРОВАННЫЙ_СЕКРЕТ>
+        VOXA_DB=/opt/voxa/voxa.db VOXA_JWT_SECRET=<ВСТАВИТЬ_СГЕНЕРИРОВАННЫЙ_СЕКРЕТ> 
     procd_set_param respawn 3600 5 0
     procd_set_param stdout 1
     procd_set_param stderr 1
@@ -127,6 +127,24 @@ curl -i http://<router>:56921/channels
 ```
 
 Клиент VoxaSquad: адрес сервера = IP роутера (или WG-туннель), вход как обычно.
+
+### Предупреждение `bcp38 ... exit code -9` при firewall restart
+
+Строки «Automatically including … miniupnpd.nft» — информационные (nftables-сниппеты OpenWrt).
+`Include '/usr/lib/bcp38/run.sh' failed with exit code -9` — вспомогательный скрипт убит
+сигналом SIGKILL во время перезагрузки fw4; это предупреждение, а не отказ правила. Проверить,
+что правило VoxaSquad реально в ruleset:
+
+```sh
+uci show firewall | grep -B2 -A6 VoxaSquad
+fw4 print | grep -n 56921        # или: nft list ruleset | grep 56921
+```
+
+Если правила нет — повторить uci add/set/commit + restart. Если bcp38 падает повторно и мешает,
+посмотреть причину вручную: `sh -x /usr/lib/bcp38/run.sh`.
+
+Напоминание: клиенты в LAN ходят на router IP:56921 **без** WAN-правила — правило нужен только
+для доступа извне (или вместо него — WireGuard-туннель).
 
 ## 9. Обновления
 
