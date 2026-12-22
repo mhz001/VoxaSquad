@@ -14,11 +14,18 @@ RAM ~1 ГБ, overlay ~7 ГБ. Серверу хватает ~50 МБ RAM и ~40 
 
 ```sh
 apk update
-apk add python3 python3-dev gcc
+apk add python3 python3-dev gcc python3-venv python3-pip
 
 python3 -m venv /opt/voxa
 /opt/voxa/bin/pip install --no-cache-dir aiohttp aiosqlite passlib pyjwt
 ```
+
+Нюансы OpenWrt:
+- `No module named venv` → не установлен пакет `python3-venv` (в репо есть, ставится apk)
+- если venv ругнётся на ensurepip: `python3 -m venv --without-pip /opt/voxa` +
+  `wget -O /tmp/get-pip.py https://bootstrap.pypa.io/get-pip.py && /opt/voxa/bin/python /tmp/get-pip.py`
+- совсем без venv (роутер выделенный): системный `pip install ...` и запуск
+  `python3 -m app` из `/opt/voxa/server` — тогда в init.d command = `python3` + cd
 
 Компиляция C-расширений aiohttp — единоразовая, несколько минут. Повторные установки не нужны.
 
