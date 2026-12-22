@@ -20,3 +20,4 @@ proc.err
 # machine-local LSP config
 .pi-lsp.json
 Screenshot*.png
+dist-lite/

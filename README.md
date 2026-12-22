@@ -61,6 +61,10 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 # dist\VoxaSquad.Client.exe — единственный файл для клиента
 ```
 
+Лёгкий вариант **без bundle .NET runtime** (exe несколько МБ вместо ~52 МБ, но на целевом ПК
+должна быть установлена .NET 10 Desktop Runtime) — `build-client.bat` в корне репо:
+→ `dist-lite\VoxaSquad.Client.exe`.
+
 ## Разработка: LSP (подсветка/типы)
 
 **Python-сервер** — pyright:

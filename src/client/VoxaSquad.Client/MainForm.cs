@@ -90,6 +90,14 @@ public sealed class MainForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var headerServerLabel = new Label { Text = "Сервер:", ForeColor = Color.Gainsboro, AutoSize = true, Margin = new Padding(8, 12, 4, 0), Font = new Font("Segoe UI", 9f) };
         txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "127.0.0.1:56921", Margin = new Padding(0, 6, 6, 6), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
+        // Enter в поле адреса сохраняет его — удобно при переезде сервера (например на роутер)
+        txtServer.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            _settings.ServerAddress = txtServer.Text.Trim();
+            _settings.Save();
+            SetStatusBar("Адрес сохранён — при смене сервера войдите заново");
+        };
         lblHeaderStatus = new Label { AutoSize = true, ForeColor = Color.Gainsboro, Margin = new Padding(0, 12, 10, 0), TextAlign = ContentAlignment.MiddleLeft };
         lblHeaderStatus.Text = "Не подключено";
         header.Controls.Add(headerServerLabel, 0, 0);
@@ -267,7 +275,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            SetHeaderStatus($"Сессия истекла — войдите: {ex.Message}");
+            SetHeaderStatus("Сессия истекла — войдите");
+            SetStatusBar(ex.Message);
             _settings.ApiToken = "";
             _settings.RefreshToken = "";
             _settings.Save();
@@ -338,7 +347,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            SetHeaderStatus($"Сессия недействительна: {ex.Message}");
+            SetHeaderStatus("Сессия недействительна");
+            SetStatusBar(ex.Message);
             _settings.ApiToken = "";
             _settings.Save();
             SetAuthVisible(true);
@@ -364,7 +374,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            SetHeaderStatus($"Ошибка: {ex.Message}");
+            SetHeaderStatus("Не подключено");
+            SetStatusBar(ex.Message);
         }
     }
 
@@ -781,7 +792,8 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            SetHeaderStatus($"Ошибка: {ex.Message}");
+            SetHeaderStatus("Ошибка входа");
+            SetStatusBar(ex.Message);
         }
     }
 
