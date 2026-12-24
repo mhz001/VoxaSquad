@@ -16,11 +16,8 @@ public class Settings
 
     public string Username { get; set; } = "";
 
-    /// <summary>Шумодав (RNNoise): вкл/выкл.</summary>
+    /// <summary>Шумодав (RNNoise): вкл/выкл. Дефолты модели оптимальны — процентного mix нет.</summary>
     public bool NoiseSuppression { get; set; } = true;
-
-    /// <summary>Уровень подавления 0-100%: wet/dry mix между очищенным и исходным сигналом.</summary>
-    public int NoiseSuppressionPercent { get; set; } = 100;
 
     // Настройки живут в %APPDATA%\VoxaSquad — одна сессия на пользователя,
     // независимо от того, откуда запущен exe (как у аналогов).

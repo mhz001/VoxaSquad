@@ -30,8 +30,6 @@ public sealed class MainForm : Form
     private Button btnMicMute = null!;
     private Button btnSpkMute = null!;
     private Button btnNoiseMute = null!;
-    private TrackBar trkNoise = null!;
-    private Label lblNoisePct = null!;
     private bool _autoConnectStarted = false;
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
@@ -155,7 +153,7 @@ public sealed class MainForm : Form
         };
         main.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 178f));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 138f));
 
         // channel title bar (видимый индикатор текущего канала)
         lblChannelTitle = new Label {
@@ -169,12 +167,11 @@ public sealed class MainForm : Form
 
         // bottom controls (голос + отправка) — TLP: строки [отправка | голос]
         var bottom = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
             Margin = new Padding(0), Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41),
         };
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
-        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));
 
         var sendRow = new TableLayoutPanel {
@@ -212,35 +209,22 @@ public sealed class MainForm : Form
         };
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170f));
         btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤 Микрофон вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnMicMute.Click += (_, _) => ToggleMicMute();
         btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊 Динамик вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnSpkMute.Click += (_, _) => ToggleSpeakerMute();
-        togglesRow.Controls.Add(btnMicMute, 0, 0);
-        togglesRow.Controls.Add(btnSpkMute, 1, 0);
-
-        // row 4: шумодав — вкл/выкл + уровень подавления (wet/dry mix)
-        var noiseRow = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
-            Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
-        };
-        noiseRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
-        noiseRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        noiseRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64f));
+        // Шумодав — единственная бинарная ручка: дефолты модели RNNoise оптимальны,
+        // процентного wet/dry mix в UI нет (осознанно убран как бессмысленный)
         btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹 Шумодав вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
-        trkNoise = new TrackBar { Dock = DockStyle.Fill, Minimum = 0, Maximum = 100, TickFrequency = 25, LargeChange = 10, SmallChange = 5, Enabled = false, Value = 100 };
-        trkNoise.ValueChanged += (_, _) => OnNoisePercentChanged();
-        lblNoisePct = new Label { Dock = DockStyle.Fill, AutoSize = false, ForeColor = Color.FromArgb(200, 200, 200), Text = "100%", Font = new Font("Segoe UI", 10f), TextAlign = ContentAlignment.MiddleCenter };
-        noiseRow.Controls.Add(btnNoiseMute, 0, 0);
-        noiseRow.Controls.Add(trkNoise, 1, 0);
-        noiseRow.Controls.Add(lblNoisePct, 2, 0);
+        togglesRow.Controls.Add(btnMicMute, 0, 0);
+        togglesRow.Controls.Add(btnSpkMute, 1, 0);
+        togglesRow.Controls.Add(btnNoiseMute, 2, 0);
 
         bottom.Controls.Add(sendRow, 0, 0);
         bottom.Controls.Add(voiceRow, 0, 1);
         bottom.Controls.Add(togglesRow, 0, 2);
-        bottom.Controls.Add(noiseRow, 0, 3);
 
         main.Controls.Add(lblChannelTitle, 0, 0);
         main.Controls.Add(rtbChat, 0, 1);
@@ -263,8 +247,6 @@ public sealed class MainForm : Form
     {
         _settings = Settings.Load();
         txtServer.Text = _settings.ServerAddress;
-        trkNoise.Value = Math.Clamp(_settings.NoiseSuppressionPercent, 0, 100);
-        lblNoisePct.Text = $"{trkNoise.Value}%";
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
         // Авто-сессия стартует в OnHandleCreated: в конструкторе ещё нет UI-контекста,
@@ -683,7 +665,6 @@ public sealed class MainForm : Form
         {
             _audio = new AudioPipeline(_ws);
             _audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
-            _audio.NoiseSuppressionPercent = Math.Clamp(_settings.NoiseSuppressionPercent, 0, 100);
             _audio.OnLevel += OnMicLevel;
             _audio.Start();
             _voiceJoined = true;
@@ -729,10 +710,8 @@ public sealed class MainForm : Form
             : Color.FromArgb(120, 120, 120);
         bool noiseOn = _audio?.NoiseSuppressionEnabled ?? _settings.NoiseSuppression;
         btnNoiseMute.Enabled = joined;
-        trkNoise.Enabled = joined && noiseOn;
         btnNoiseMute.Text = noiseOn ? "🧹 Шумодав вкл" : "🚫 Шумодав выкл";
         btnNoiseMute.BackColor = joined && noiseOn ? Color.FromArgb(40, 167, 69) : Color.FromArgb(120, 120, 120);
-        lblNoisePct.Text = $"{_audio?.NoiseSuppressionPercent ?? _settings.NoiseSuppressionPercent}%";
     }
 
     private void ToggleMicMute()
@@ -769,17 +748,8 @@ public sealed class MainForm : Form
         _settings.Save();
         RefreshMuteButtons();
         SetStatusBar(_audio.NoiseSuppressionEnabled
-            ? $"Шумодав включён — подавление {_audio.NoiseSuppressionPercent}%"
+            ? "Шумодав включён"
             : "Шумодав выключен — микрофон в исходном виде");
-    }
-
-    private void OnNoisePercentChanged()
-    {
-        int pct = trkNoise.Value;
-        lblNoisePct.Text = $"{pct}%";
-        if (_audio != null) _audio.NoiseSuppressionPercent = pct;
-        _settings.NoiseSuppressionPercent = pct;
-        _settings.Save();
     }
 
     private void OnMicLevel(float level)
