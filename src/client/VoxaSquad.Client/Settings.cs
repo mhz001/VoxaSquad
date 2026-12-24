@@ -4,7 +4,7 @@ namespace VoxaSquad.Client;
 
 public class Settings
 {
-    public string ServerAddress { get; set; } = "http://127.0.0.1:56921";
+    public string ServerAddress { get; set; } = "http://31.130.39.63:56921";
     public string ApiToken { get; set; } = "";
 
     /// <summary>
@@ -15,6 +15,12 @@ public class Settings
     public string RefreshToken { get; set; } = "";
 
     public string Username { get; set; } = "";
+
+    /// <summary>Шумодав (RNNoise): вкл/выкл.</summary>
+    public bool NoiseSuppression { get; set; } = true;
+
+    /// <summary>Уровень подавления 0-100%: wet/dry mix между очищенным и исходным сигналом.</summary>
+    public int NoiseSuppressionPercent { get; set; } = 100;
 
     // Настройки живут в %APPDATA%\VoxaSquad — одна сессия на пользователя,
     // независимо от того, откуда запущен exe (как у аналогов).

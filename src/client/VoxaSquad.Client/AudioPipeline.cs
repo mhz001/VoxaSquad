@@ -17,6 +17,10 @@ public sealed class AudioPipeline : IDisposable
 
     private readonly WsClient _ws;
     private readonly Rnnoise _rnnoise = new();
+
+    /// <summary>Шумодав вкл/выкл; percent = wet/dry mix (100 = полностью очищенный сигнал).</summary>
+    public bool NoiseSuppressionEnabled { get; set; } = true;
+    public int NoiseSuppressionPercent { get; set; } = 100;
     private const int MaxBytesInFrame = 4000;
 
     private WasapiCapture? _capture;
@@ -104,10 +108,19 @@ public sealed class AudioPipeline : IDisposable
             var chunkArr = new short[chunk];
             Array.Copy(samples, offset, chunkArr, 0, chunk);
 
-            if (chunk == RnnoiseFrame)
+            if (chunk == RnnoiseFrame && NoiseSuppressionEnabled)
             {
                 var outArr = new short[RnnoiseFrame];
                 _rnnoise.Process(chunkArr, 0, RnnoiseFrame, outArr, 0);
+                int pct = Math.Clamp(NoiseSuppressionPercent, 0, 100);
+                if (pct < 100)
+                {
+                    // wet/dry mix: смешиваем очищенный сигнал с исходным
+                    float w = pct / 100f;
+                    for (int i = 0; i < RnnoiseFrame; i++)
+                        outArr[i] = (short)Math.Clamp(
+                            chunkArr[i] * (1f - w) + outArr[i] * w, -32768, 32767);
+                }
                 chunkArr = outArr;
             }
 
