@@ -65,6 +65,9 @@ dotnet publish -c Release -r win-x64 --self-contained true `
 должна быть установлена .NET 10 Desktop Runtime) — `build-client.bat` в корне репо:
 → `dist-lite\VoxaSquad.Client.exe`.
 
+Тяжёлый вариант (self-contained, ~52 МБ, runtime на целевом ПК **не** нужен) —
+`build-client-full.bat` в корне репо: → `dist\VoxaSquad.Client.exe`.
+
 ## Разработка: LSP (подсветка/типы)
 
 **Python-сервер** — pyright:
