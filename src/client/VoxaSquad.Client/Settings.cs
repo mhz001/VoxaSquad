@@ -19,6 +19,16 @@ public class Settings
     /// <summary>Шумодав (RNNoise): вкл/выкл. Дефолты модели оптимальны — процентного mix нет.</summary>
     public bool NoiseSuppression { get; set; } = true;
 
+    // Геометрия окна и раскладка колонок: сохраняются при закрытии,
+    // восстанавливаются при старте с клампами (см. MainForm.RestoreGeometry).
+    public int WindowWidth { get; set; } = 920;
+    public int WindowHeight { get; set; } = 720;
+    public int WindowX { get; set; } = -1;   // -1 = центрировать на экране
+    public int WindowY { get; set; } = -1;
+    public bool WindowMaximized { get; set; } = false;
+    public int LeftSplit { get; set; } = 210;   // px, колонка каналов (140-500)
+    public int RightSplit { get; set; } = 180;  // px, колонка участников (140-420)
+
     // Настройки живут в %APPDATA%\VoxaSquad — одна сессия на пользователя,
     // независимо от того, откуда запущен exe (как у аналогов).
     private static string SettingsDir => Path.Combine(

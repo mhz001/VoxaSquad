@@ -33,6 +33,8 @@ public sealed class MainForm : Form
     private bool _autoConnectStarted = false;
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
+    private SplitContainer _splitOuter = null!;
+    private SplitContainer _splitInner = null!;
     private ListBox lstUsers = null!;
     private Button btnCreateChannel = null!;
     private readonly Dictionary<int, List<(string Username, string Role, int Protected)>> _channelUsers = new();
@@ -56,6 +58,7 @@ public sealed class MainForm : Form
     {
         BuildUi();
         LoadSettings();
+        RestoreGeometry();
     }
 
     private void BuildUi()
@@ -70,12 +73,10 @@ public sealed class MainForm : Form
         // Root layout: единый TableLayoutPanel вместо Dock-стеков формы —
         // детерминированные ячейки, никаких перекрытий (Dock-стек ломал main).
         _rootLayout = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 4,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
             Margin = new Padding(0), Padding = new Padding(0),
         };
-        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210f));
         _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        _rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180f));
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));   // header
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 52f));   // auth
         _rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // list | main | users
@@ -104,7 +105,6 @@ public sealed class MainForm : Form
         header.Controls.Add(headerServerLabel, 0, 0);
         header.Controls.Add(txtServer, 1, 0);
         header.Controls.Add(lblHeaderStatus, 2, 0);
-        _rootLayout.SetColumnSpan(header, 3);
         _rootLayout.Controls.Add(header, 0, 0);
 
         // auth panel
@@ -124,7 +124,6 @@ public sealed class MainForm : Form
         authPanel.Controls.Add(btnLogin);
         authPanel.Controls.Add(txtPassword);
         authPanel.Controls.Add(txtUsername);
-        _rootLayout.SetColumnSpan(authPanel, 3);
         _rootLayout.Controls.Add(authPanel, 0, 1);
 
         // channels (left) + create button under the list
@@ -139,11 +138,9 @@ public sealed class MainForm : Form
         btnCreateChannel.Click += async (_, _) => await CreateChannelViaButton();
         leftCol.Controls.Add(lstChannels, 0, 0);
         leftCol.Controls.Add(btnCreateChannel, 0, 1);
-        _rootLayout.Controls.Add(leftCol, 0, 2);
 
         // status bar (bottom-most)
         lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(33, 37, 41) };
-        _rootLayout.SetColumnSpan(lblStatusBar, 3);
         _rootLayout.Controls.Add(lblStatusBar, 0, 3);
 
         // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
@@ -236,8 +233,18 @@ public sealed class MainForm : Form
         lstUsers.MouseUp += OnUserMouseUp;
         usersPanel.Controls.Add(lstUsers);
 
-        _rootLayout.Controls.Add(main, 1, 2);
-        _rootLayout.Controls.Add(usersPanel, 2, 2);
+        // Динамические колонки: вложенные SplitContainers (каналы | центр | участники),
+        // границы тянутся мышью, расстояния сохраняются в settings.json
+        _splitOuter = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.None, SplitterWidth = 5, BackColor = Color.FromArgb(33, 37, 41), Margin = new Padding(0) };
+        _splitInner = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.None, SplitterWidth = 5, BackColor = Color.FromArgb(33, 37, 41), Margin = new Padding(0) };
+        _splitOuter.Panel1.Controls.Add(leftCol);
+        _splitInner.Panel1.Controls.Add(main);
+        _splitInner.Panel2.Controls.Add(usersPanel);
+        _splitOuter.Panel2.Controls.Add(_splitInner);
+        _splitOuter.Panel1.BackColor = Color.FromArgb(24, 26, 29);
+        _splitInner.Panel1.BackColor = Color.FromArgb(24, 26, 29);
+        _splitInner.Panel2.BackColor = Color.FromArgb(24, 26, 29);
+        _rootLayout.Controls.Add(_splitOuter, 0, 2);
         Controls.Add(_rootLayout);
     }
 
@@ -824,11 +831,58 @@ public sealed class MainForm : Form
 
     #region lifecycle
 
+    /// <summary>Восстановление габаритов/позиции/maximize и раскладки колонок с клампами.</summary>
+    private void RestoreGeometry()
+    {
+        MinimumSize = new Size(900, 600);
+        Rectangle wa = SystemInformation.WorkingArea;
+        int w = Math.Clamp(_settings.WindowWidth, 900, Math.Max(900, wa.Width));
+        int h = Math.Clamp(_settings.WindowHeight, 600, Math.Max(600, wa.Height));
+        Size = new Size(w, h);
+        if (_settings.WindowX >= 0 && _settings.WindowY >= 0)
+        {
+            Location = new Point(
+                Math.Clamp(_settings.WindowX, wa.Left - w + 120, wa.Right - 120),
+                Math.Clamp(_settings.WindowY, wa.Top - h + 60, wa.Bottom - 60));
+        }
+        if (_settings.WindowMaximized) WindowState = FormWindowState.Maximized;
+    }
+
+    private void RestoreSplits()
+    {
+        try
+        {
+            int outerW = _splitOuter.Width;
+            _splitOuter.SplitterDistance = Math.Clamp(_settings.LeftSplit, 140, Math.Min(500, outerW - 240));
+            int innerW = _splitInner.Width;
+            int minRight = Math.Min(140, innerW - 200);
+            int maxRight = Math.Min(420, innerW - 200);
+            int right = Math.Clamp(_settings.RightSplit, minRight, Math.Max(minRight, maxRight));
+            _splitInner.SplitterDistance = Math.Clamp(innerW - right, 200, innerW - 140);
+        }
+        catch { }
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _audio?.Stop();
         _audio?.Dispose();
         _ws.Disconnect();
+        if (WindowState == FormWindowState.Normal)
+        {
+            _settings.WindowWidth = Width;
+            _settings.WindowHeight = Height;
+            _settings.WindowX = Location.X;
+            _settings.WindowY = Location.Y;
+            _settings.WindowMaximized = false;
+        }
+        else
+        {
+            // при maximize не затираем оконную геометрию — только флаг состояния
+            _settings.WindowMaximized = true;
+        }
+        _settings.LeftSplit = _splitOuter.SplitterDistance;
+        _settings.RightSplit = Math.Max(0, _splitInner.Width - _splitInner.SplitterDistance);
         _settings.Save();
         base.OnFormClosing(e);
     }
@@ -1022,6 +1076,7 @@ public sealed class MainForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        RestoreSplits();
         // диагностика раскладки: bounds всех контролов — в %TEMP%\voxa-layout.log
         try
         {
