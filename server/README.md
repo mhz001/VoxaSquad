@@ -18,6 +18,23 @@ python -m venv .venv
 Первый зарегистрированный пользователь автоматически становится `admin`.
 
 ## Запуск под systemd (Debian/Linux)
+Подготовка (один раз):
+```bash
+sudo apt update && sudo apt install -y python3 python3-venv python3-pip
+sudo useradd --system --home /opt/voxa --shell /usr/sbin/nologin voxa
+sudo mkdir -p /opt/voxa/server
+# код без __pycache__ (с dev-машины):
+#   scp server/app/*.py server/requirements.txt root@<server>:/opt/voxa/server/
+#   или tar -c --exclude=__pycache__ -C server app requirements.txt | ssh ... 'tar -x -C /opt/voxa/server'
+sudo -u voxa python3 -m venv /opt/voxa/server/.venv
+sudo -u voxa /opt/voxa/server/.venv/bin/pip install --no-cache-dir -r /opt/voxa/server/requirements.txt
+# секрет JWT (подставить в unit ниже вместо change-me-in-production):
+python3 -c "import secrets; print(secrets.token_hex(32))"
+sudo ufw allow 56921/tcp   # если ufw активен; на OpenWrt — см. deploy/openwrt-install.md
+```
+На glibc x86_64 все зависимости ставятся из готовых wheel'ов (gcc не нужен),
+хешинг паролей — stdlib scrypt: нативных модулей нет.
+
 ```ini
 # /etc/systemd/system/voxa.service
 [Unit]
@@ -42,6 +59,7 @@ WantedBy=multi-user.target
 ```bash
 systemctl daemon-reload
 systemctl enable --now voxa
+journalctl -u voxa -f        # логи сервера
 ```
 
 ## Windows для локального теста
