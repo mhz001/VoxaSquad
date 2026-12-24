@@ -4,8 +4,10 @@
 **общие голосовые и текстовые каналы + авторизация**.
 Сервер — Python (Debian для прода, Windows для теста), клиент — C# (Windows).
 
+![Клиент VoxaSquad](docs/voxa-main.png)
+
 ## Статус
-- ✅ Сервер: регистрация/логин (Argon2id + JWT), роли (guest/member/admin),
+- ✅ Сервер: регистрация/логин (scrypt из stdlib + JWT), роли (guest/member/admin),
   3 канала (admin переименовывает), текстовый чат (история 500), голосовой relay (opus, только member/admin)
 - ✅ Клиент (C#): WinForms, голос (RNNoise + opus), текст, авто-реконнект, один exe
 
