@@ -59,6 +59,19 @@ public sealed class MainForm : Form
         BuildUi();
         LoadSettings();
         RestoreGeometry();
+        LoadWindowIcon();
+    }
+
+    /// <summary>Иконка окна из embedded-ресурса: WinForms по умолчанию НЕ берёт иконку exe
+    /// для title-bar/taskbar — задаём явно.</summary>
+    private void LoadWindowIcon()
+    {
+        try
+        {
+            using var res = typeof(MainForm).Assembly.GetManifestResourceStream("voxa-app.ico");
+            if (res != null) Icon = new Icon(res);
+        }
+        catch { }
     }
 
     private void BuildUi()
@@ -244,6 +257,13 @@ public sealed class MainForm : Form
         _splitOuter.Panel1.BackColor = Color.FromArgb(24, 26, 29);
         _splitInner.Panel1.BackColor = Color.FromArgb(24, 26, 29);
         _splitInner.Panel2.BackColor = Color.FromArgb(24, 26, 29);
+        // min sizes 0 — чтобы двойной клик по границе мог свернуть колонку в ноль
+        _splitOuter.Panel1MinSize = 0;
+        _splitOuter.Panel2MinSize = 0;
+        _splitInner.Panel1MinSize = 0;
+        _splitInner.Panel2MinSize = 0;
+        _splitOuter.MouseDoubleClick += (_, e) => ToggleSplitCollapse(_splitOuter, _settings.LeftSplit, false, e.Location);
+        _splitInner.MouseDoubleClick += (_, e) => ToggleSplitCollapse(_splitInner, _settings.RightSplit, true, e.Location);
         _rootLayout.Controls.Add(_splitOuter, 0, 2);
         Controls.Add(_rootLayout);
     }
@@ -830,6 +850,30 @@ public sealed class MainForm : Form
     #endregion
 
     #region lifecycle
+
+    /// <summary>Двойной клик по границе сплиттера = свернуть колонку в ноль /
+    /// вернуть её сохранённую ширину (автосайз как в IDE).</summary>
+    private void ToggleSplitCollapse(SplitContainer sc, int restorePx, bool rightSide, Point p)
+    {
+        if (!InSplitter(sc, p)) return;
+        bool isCollapsed = rightSide
+            ? sc.SplitterDistance >= sc.Width - sc.SplitterWidth
+            : sc.SplitterDistance <= 0;
+        if (isCollapsed)
+        {
+            int dist = rightSide ? sc.Width - restorePx : restorePx;
+            sc.SplitterDistance = Math.Clamp(dist, 1, sc.Width - sc.SplitterWidth - 1);
+        }
+        else
+        {
+            sc.SplitterDistance = rightSide ? sc.Width - sc.SplitterWidth : 0;
+        }
+    }
+
+    private static bool InSplitter(SplitContainer sc, Point p) =>
+        sc.Orientation == Orientation.Vertical
+            ? p.X >= sc.SplitterDistance && p.X < sc.SplitterDistance + sc.SplitterWidth
+            : p.Y >= sc.SplitterDistance && p.Y < sc.SplitterDistance + sc.SplitterWidth;
 
     /// <summary>Восстановление габаритов/позиции/maximize и раскладки колонок с клампами.</summary>
     private void RestoreGeometry()

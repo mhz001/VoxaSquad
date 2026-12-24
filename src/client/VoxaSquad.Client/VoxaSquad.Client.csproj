@@ -12,6 +12,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Иконка окна (title-bar/taskbar): Form.Icon грузится из этого ресурса -->
+    <EmbeddedResource Include="app.ico" LogicalName="voxa-app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="NAudio" Version="3.4.0" />
     <PackageReference Include="OpusSharp" Version="1.6.8" />
     <PackageReference Include="YellowDogMan.RRNoise.NET" Version="0.1.9" />
