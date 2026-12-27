@@ -1,4 +1,5 @@
 """Password hashing and JWT helpers."""
+
 import hashlib
 import hmac
 import os
@@ -12,7 +13,7 @@ from . import config
 # зависимостей: сервер ставится на musl/OpenWrt без компиляции C-расширений
 # для хешинга паролей. Параметры ~ эквивалентны прежнему argon2id по стойкости,
 # но память 16 МБ на верификацию (легче дефолтного argon2 с его 64 МБ).
-_SCRYPT_N = 2 ** 14
+_SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
@@ -81,33 +82,45 @@ def needs_rehash(password_hash: str) -> bool:
     return not password_hash.startswith("scrypt$")
 
 
-def create_token(user_id: int, username: str, role: str, token_type: str = "access") -> str:
-    now = int(time.time())
+def create_token(
+    user_id: int,
+    username: str,
+    role: str,
+    token_type: str = "access",
+    jti: str = "",
+) -> str:
+    # Float iat so tokens issued after a logout/revocation bump (tokens_valid_after)
+    # compare correctly without a same-second race.
+    now = time.time()
     expire_hours = (
-        config.REFRESH_EXPIRE_HOURS if token_type == "refresh" else config.JWT_EXPIRE_HOURS
+        config.REFRESH_EXPIRE_HOURS
+        if token_type == "refresh"
+        else config.JWT_EXPIRE_HOURS
     )
-    return jwt.encode(
-        {
-            "sub": str(user_id),
-            "username": username,
-            "role": role,
-            "typ": token_type,
-            "iat": now,
-            "exp": now + expire_hours * 3600,
-        },
-        config.JWT_SECRET,
-        algorithm=config.JWT_ALGORITHM,
-    )
+    claims = {
+        "sub": str(user_id),
+        "username": username,
+        "role": role,
+        "typ": token_type,
+        "iat": now,
+        "exp": now + expire_hours * 3600,
+    }
+    if jti:
+        claims["jti"] = jti
+    return jwt.encode(claims, config.JWT_SECRET, algorithm=config.JWT_ALGORITHM)
 
 
-def create_refresh_token(user_id: int) -> str:
+def create_refresh_token(user_id: int, jti: str) -> str:
     # Refresh tokens carry no role/username — those are re-read from the DB.
-    return create_token(user_id, "", "", token_type="refresh")
+    # jti is stored in refresh_tokens so the token is single-use and revocable.
+    return create_token(user_id, "", "", token_type="refresh", jti=jti)
 
 
 def decode_token(token: str):
     try:
-        payload = jwt.decode(token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM])
+        payload = jwt.decode(
+            token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM]
+        )
     except jwt.PyJWTError:
         return None
     try:
@@ -116,6 +129,9 @@ def decode_token(token: str):
             "username": payload.get("username", ""),
             "role": payload.get("role", ""),
             "typ": payload.get("typ", "access"),
+            "jti": payload.get("jti", ""),
+            "iat": payload.get("iat", 0),
+            "exp": payload.get("exp", 0),
         }
     except (KeyError, TypeError, ValueError):
         return None

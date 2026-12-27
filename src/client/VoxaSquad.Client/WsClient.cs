@@ -8,6 +8,7 @@ public sealed class WsClient : IDisposable
 {
     private ClientWebSocket? _ws;
     private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
 
     public event Action<JsonElement>? OnMessage;
     public event Action? OnClosed;
@@ -17,48 +18,57 @@ public sealed class WsClient : IDisposable
     public async Task ConnectAsync(string wsUri, CancellationToken ct = default)
     {
         Disconnect();
-        _ws = new ClientWebSocket();
+        var socket = new ClientWebSocket();
+        _ws = socket;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        await _ws.ConnectAsync(new Uri(wsUri), _cts.Token);
-        _ = ReceiveLoopAsync();
+        await socket.ConnectAsync(new Uri(wsUri), _cts.Token);
+        _ = ReceiveLoopAsync(socket, _cts.Token);
     }
 
-    private async Task ReceiveLoopAsync()
+    private const int MaxMessageBytes = 2 * 1024 * 1024;
+
+    private async Task ReceiveLoopAsync(ClientWebSocket socket, CancellationToken token)
     {
-        var token = _cts?.Token ?? CancellationToken.None;
-        var buffer = new byte[8192 * 4];
+        var buffer = new byte[16 * 1024];
+        var message = new MemoryStream();
         try
         {
-            while (_ws != null && _ws.State == WebSocketState.Open && !token.IsCancellationRequested)
+            while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
             {
+                WebSocketReceiveResult result;
                 try
                 {
-                    var result = await _ws.ReceiveAsync(new ArraySegment<byte>(buffer), token);
-                    if (result.MessageType == WebSocketMessageType.Close) break;
-                    if (result.MessageType == WebSocketMessageType.Binary)
-                    {
-                        var payload = new byte[result.Count];
-                        Buffer.BlockCopy(buffer, 0, payload, 0, result.Count);
-                        OnBinary?.Invoke(payload);
-                        continue;
-                    }
-                    var text = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                    using var doc = JsonDocument.Parse(text);
+                    result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token);
+                }
+                catch (WebSocketException) { break; }
+                catch (OperationCanceledException) { break; }
+                catch (ObjectDisposedException) { break; }
+
+                if (result.MessageType == WebSocketMessageType.Close) break;
+
+                message.Write(buffer, 0, result.Count);
+                if (message.Length > MaxMessageBytes) break;
+                if (!result.EndOfMessage) continue;
+
+                var payload = message.ToArray();
+                message.SetLength(0);
+                if (result.MessageType == WebSocketMessageType.Binary)
+                {
+                    try { OnBinary?.Invoke(payload); } catch { }
+                    continue;
+                }
+                try
+                {
+                    using var doc = JsonDocument.Parse(payload);
                     OnMessage?.Invoke(doc.RootElement.Clone());
                 }
-                catch (WebSocketException)
-                {
-                    break;
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
+                catch (JsonException) { } // bad frame must not kill the receive loop
             }
         }
         finally
         {
-            OnClosed?.Invoke();
+            // Old receive loops from a replaced socket must not tear down the new one.
+            if (ReferenceEquals(_ws, socket)) OnClosed?.Invoke();
         }
     }
 
@@ -70,13 +80,25 @@ public sealed class WsClient : IDisposable
         if (_ws?.State != WebSocketState.Open) return;
         var json = JsonSerializer.Serialize(obj);
         var bytes = Encoding.UTF8.GetBytes(json);
-        await _ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+        await _sendLock.WaitAsync();
+        try
+        {
+            if (_ws?.State != WebSocketState.Open) return;
+            await _ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, CancellationToken.None);
+        }
+        finally { _sendLock.Release(); }
     }
 
     public async Task SendBinaryAsync(byte[] payload)
     {
         if (_ws?.State != WebSocketState.Open) return;
-        await _ws.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Binary, true, CancellationToken.None);
+        await _sendLock.WaitAsync();
+        try
+        {
+            if (_ws?.State != WebSocketState.Open) return;
+            await _ws.SendAsync(new ArraySegment<byte>(payload), WebSocketMessageType.Binary, true, CancellationToken.None);
+        }
+        finally { _sendLock.Release(); }
     }
 
     public void Disconnect()

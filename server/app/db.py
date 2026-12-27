@@ -1,4 +1,5 @@
 """SQLite persistence (aiosqlite)."""
+
 import time
 
 import aiosqlite
@@ -26,6 +27,11 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    jti TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
 """
 
 
@@ -63,6 +69,10 @@ class Database:
             await self.conn.execute(
                 "ALTER TABLE users ADD COLUMN protected INTEGER NOT NULL DEFAULT 0"
             )
+        if "tokens_valid_after" not in cols:
+            await self.conn.execute(
+                "ALTER TABLE users ADD COLUMN tokens_valid_after REAL NOT NULL DEFAULT 0"
+            )
 
     async def _seed_default_channels(self):
         cur = await self.conn.execute("SELECT COUNT(*) AS c FROM channels")
@@ -76,16 +86,46 @@ class Database:
                 )
 
     # -- users --
-    async def create_user(self, username, password_hash, role="guest", protected=False):
-        cur = await self.conn.execute(
-            "INSERT INTO users(username, password_hash, role, created_at, protected) VALUES (?, ?, ?, ?, ?)",
-            (username, password_hash, role, time.time(), int(protected)),
-        )
-        await self.conn.commit()
+    async def register_user(self, username, password_hash):
+        """Create a user in one IMMEDIATE transaction.
+
+        The first registered user becomes the admin AND protected owner; doing the
+        count and insert atomically means two concurrent first registrations
+        cannot both become admin. Raises sqlite3.IntegrityError on duplicate name.
+        """
+        await self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = await self.conn.execute("SELECT COUNT(*) AS c FROM users")
+            row = await cur.fetchone()
+            assert row is not None
+            is_first = row["c"] == 0
+            cur = await self.conn.execute(
+                "INSERT INTO users(username, password_hash, role, created_at, protected)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    username,
+                    password_hash,
+                    "admin" if is_first else "guest",
+                    time.time(),
+                    int(is_first),
+                ),
+            )
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
         row = await self.get_user_by_id(cur.lastrowid)
         if row is None:
             raise RuntimeError("Failed to load newly created user")
         return row
+
+    async def bump_tokens_valid_after(self, user_id):
+        """Invalidate every access token issued for the user before now."""
+        await self.conn.execute(
+            "UPDATE users SET tokens_valid_after = ? WHERE id = ?",
+            (time.time(), user_id),
+        )
+        await self.conn.commit()
 
     async def get_user_by_username(self, username):
         cur = await self.conn.execute(
@@ -97,24 +137,23 @@ class Database:
         cur = await self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,))
         return await cur.fetchone()
 
-    async def count_users(self):
-        cur = await self.conn.execute("SELECT COUNT(*) AS c FROM users")
-        row = await cur.fetchone()
-        assert row is not None
-        return row["c"]
-
-    async def user_exists(self, username):
-        row = await self.get_user_by_username(username)
-        return row is not None
-
-    async def promote_user(self, username):
-        row = await self.get_user_by_username(username)
-        # Protected accounts (e.g. the root Admin) are never modified here.
-        if row is None or row["role"] != "guest" or row["protected"]:
-            return None
-        await self.conn.execute("UPDATE users SET role = 'member' WHERE id = ?", (row["id"],))
+    async def add_refresh_token(self, jti, user_id, expires_at):
+        await self.conn.execute(
+            "DELETE FROM refresh_tokens WHERE expires_at < ?", (time.time(),)
+        )
+        await self.conn.execute(
+            "INSERT INTO refresh_tokens(jti, user_id, expires_at) VALUES (?, ?, ?)",
+            (jti, user_id, expires_at),
+        )
         await self.conn.commit()
-        return await self.get_user_by_id(row["id"])
+
+    async def consume_refresh_token(self, jti):
+        """Delete a refresh token; False if unknown or already used (revoked/rotated)."""
+        cur = await self.conn.execute(
+            "DELETE FROM refresh_tokens WHERE jti = ?", (jti,)
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
 
     async def set_role(self, username, role):
         """Change a user's role. Protected accounts (owner) are immune."""
@@ -123,13 +162,17 @@ class Database:
         row = await self.get_user_by_username(username)
         if row is None or row["protected"]:
             return None
-        await self.conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, row["id"]))
+        await self.conn.execute(
+            "UPDATE users SET role = ? WHERE id = ?", (role, row["id"])
+        )
         await self.conn.commit()
         return await self.get_user_by_id(row["id"])
 
     async def update_password_hash(self, user_id, password_hash):
         """Store a new password hash (legacy-format upgrade on login)."""
-        await self.conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+        await self.conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id)
+        )
         await self.conn.commit()
 
     async def count_channels(self):
@@ -144,7 +187,9 @@ class Database:
             return False
         if await self.count_channels() <= 1:
             return False
-        await self.conn.execute("DELETE FROM messages WHERE channel_id = ?", (channel_id,))
+        await self.conn.execute(
+            "DELETE FROM messages WHERE channel_id = ?", (channel_id,)
+        )
         await self.conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
         await self.conn.commit()
         return True
@@ -163,12 +208,16 @@ class Database:
         return [dict(r) for r in await cur.fetchall()]
 
     async def get_channel(self, channel_id):
-        cur = await self.conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,))
+        cur = await self.conn.execute(
+            "SELECT * FROM channels WHERE id = ?", (channel_id,)
+        )
         row = await cur.fetchone()
         return dict(row) if row else None
 
     async def rename_channel(self, channel_id, name):
-        cur = await self.conn.execute("UPDATE channels SET name = ? WHERE id = ?", (name, channel_id))
+        cur = await self.conn.execute(
+            "UPDATE channels SET name = ? WHERE id = ?", (name, channel_id)
+        )
         if cur.rowcount == 0:
             return None
         await self.conn.commit()
@@ -192,7 +241,9 @@ class Database:
         }
 
     async def _trim_messages(self, channel_id):
-        cur = await self.conn.execute("SELECT COUNT(*) AS c FROM messages WHERE channel_id = ?", (channel_id,))
+        cur = await self.conn.execute(
+            "SELECT COUNT(*) AS c FROM messages WHERE channel_id = ?", (channel_id,)
+        )
         row = await cur.fetchone()
         assert row is not None
         excess = row["c"] - config.MAX_MESSAGES_PER_CHANNEL

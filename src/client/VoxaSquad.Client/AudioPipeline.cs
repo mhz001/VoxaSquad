@@ -1,13 +1,15 @@
+using System.Buffers.Binary;
 using OpusSharp.Core;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace VoxaSquad.Client;
 
 /// <summary>
 /// Mic capture -> RNNoise -> opus encode -> WS binary frames;
 /// inbound: WS binary frames -> opus decode -> speaker playback.
-/// 48 kHz mono 16-bit throughout.
+/// 48 kHz mono 16-bit throughout (device formats are converted/resampled).
 /// </summary>
 public sealed class AudioPipeline : IDisposable
 {
@@ -18,18 +20,49 @@ public sealed class AudioPipeline : IDisposable
     private readonly WsClient _ws;
     private readonly Rnnoise _rnnoise = new();
 
+    private volatile bool _noiseSuppressionEnabled = true;
     /// <summary>Шумодав вкл/выкл (полный bypass RNNoise).</summary>
-    public bool NoiseSuppressionEnabled { get; set; } = true;
+    public bool NoiseSuppressionEnabled
+    {
+        get => _noiseSuppressionEnabled;
+        set => _noiseSuppressionEnabled = value;
+    }
     private const int MaxBytesInFrame = 4000;
 
     private WasapiCapture? _capture;
+    private BufferedWaveProvider? _captureBuffer;
+    private IWaveProvider? _captureWave;
     private WasapiOut? _output;
-    private BufferedWaveProvider? _outBuffer;
+    private volatile BufferedWaveProvider? _outBuffer;
+    private IWaveProvider? _outputProvider;
+    // Codec calls happen on capture and WS-receive threads; dispose happens on UI thread.
+    private readonly object _codecLock = new();
+    private volatile bool _disposed;
     private readonly OpusEncoder _encoder = new(SampleRate, 1, OpusPredefinedValues.OPUS_APPLICATION_VOIP);
-    private readonly OpusDecoder _decoder = new(SampleRate, 1);
+    // One decoder per sender: a single shared decoder state corrupts simultaneous speech.
+    private sealed class SenderState
+    {
+        public readonly OpusDecoder Decoder = new(SampleRate, 1);
+        public int NextSeq = -1; // expected 16-bit sequence, -1 until first packet
+    }
+    private readonly Dictionary<int, SenderState> _decoders = new();
+    private readonly Dictionary<int, long> _decoderLastSeen = new();
+    private long _decoderPruneAt = 0;
+    private const int MaxDecoders = 64;
+    private const long DecoderIdleMs = 5000;
+    private const int MaxPlcFrames = 10; // conceal up to 200 ms of loss, longer gaps resync
+    private readonly byte[] _encodeOut = new byte[MaxBytesInFrame];
+    private readonly short[] _decodeOut = new short[FrameSamples];
+    private readonly byte[] _decodeBytes = new byte[FrameSamples * 2];
 
     private readonly short[] _accum = new short[FrameSamples];
     private int _accumulatedSamples = 0;
+    private readonly short[] _nrIn = new short[RnnoiseFrame];
+    private readonly short[] _nrOut = new short[RnnoiseFrame];
+    private int _nrInCount = 0;
+    private readonly byte[] _captureBytes = new byte[4096];
+    private readonly short[] _capturePcm = new short[2048];
+    private int _sending = 0;
 
     public bool IsCapturing => _capture?.CaptureState == CaptureState.Capturing;
     public bool IsPlaying => _output != null;
@@ -55,23 +88,54 @@ public sealed class AudioPipeline : IDisposable
         try
         {
             _capture = new WasapiCapture();
+            _captureBuffer = new BufferedWaveProvider(_capture.WaveFormat)
+            {
+                DiscardOnBufferOverflow = true,
+                ReadFully = false,
+            };
+            // WASAPI shared capture usually gives float/stereo at device mix rate:
+            // convert to mono float -> resample to 48k -> PCM16.
+            ISampleProvider samples = _captureBuffer.ToSampleProvider();
+            int channels = samples.WaveFormat.Channels;
+            var matrix = new float[channels, 1];
+            for (int i = 0; i < channels; i++) matrix[i, 0] = 1f / channels;
+            samples = new ChannelMixerSampleProvider(samples, matrix);
+            if (samples.WaveFormat.SampleRate != SampleRate)
+                samples = new WdlResamplingSampleProvider(samples, SampleRate);
+            _captureWave = samples.ToWaveProvider16();
             _capture.DataAvailable += OnCaptureData;
             _capture.StartRecording();
         }
         catch (Exception ex)
         {
+            Stop();
             throw new InvalidOperationException($"Microphone unavailable: {ex.Message}", ex);
         }
 
-        var outFormat = new WaveFormat(SampleRate, 16, 1);
-        _outBuffer = new BufferedWaveProvider(outFormat)
+        try
         {
-            DiscardOnBufferOverflow = true,
-            ReadFully = false,
-        };
-        _output = new WasapiOut(AudioClientShareMode.Shared, 2);
-        _output.Init(_outBuffer);
-        _output.Play();
+            _outBuffer = new BufferedWaveProvider(new WaveFormat(SampleRate, 16, 1))
+            {
+                DiscardOnBufferOverflow = true,
+                ReadFully = false,
+            };
+            _output = new WasapiOut(AudioClientShareMode.Shared, 2);
+            IWaveProvider outputProvider = _outBuffer;
+            int outRate = _output.OutputWaveFormat.SampleRate;
+            if (outRate != SampleRate)
+            {
+                outputProvider = new WdlResamplingSampleProvider(
+                    _outBuffer.ToSampleProvider(), outRate).ToWaveProvider16();
+            }
+            _outputProvider = outputProvider;
+            _output.Init(outputProvider);
+            _output.Play();
+        }
+        catch
+        {
+            Stop();
+            throw;
+        }
     }
 
     public void Stop()
@@ -89,99 +153,224 @@ public sealed class AudioPipeline : IDisposable
             _output.Dispose();
             _output = null;
         }
+        _captureBuffer = null;
+        _captureWave = null;
         _outBuffer = null;
+        _outputProvider = null;
         _accumulatedSamples = 0;
+        _nrInCount = 0;
     }
 
     private void OnCaptureData(object? sender, WaveInEventArgs args)
     {
-        int sampleCount = args.BytesRecorded / 2;
-        if (sampleCount == 0) return;
-        var samples = new short[sampleCount];
-        Buffer.BlockCopy(args.Buffer, 0, samples, 0, args.BytesRecorded);
+        var buffer = _captureBuffer;
+        var wave = _captureWave;
+        if (buffer == null || wave == null || args.BytesRecorded <= 0) return;
 
-        int offset = 0;
-        while (offset < sampleCount)
+        buffer.AddSamples(args.Buffer, 0, args.BytesRecorded);
+        try
         {
-            int chunk = Math.Min(RnnoiseFrame, sampleCount - offset);
-            var chunkArr = new short[chunk];
-            Array.Copy(samples, offset, chunkArr, 0, chunk);
-
-            if (chunk == RnnoiseFrame && NoiseSuppressionEnabled)
+            while (true)
             {
-                var outArr = new short[RnnoiseFrame];
-                _rnnoise.Process(chunkArr, 0, RnnoiseFrame, outArr, 0);
-                chunkArr = outArr;
+                int bytes = wave.Read(_captureBytes);
+                if (bytes <= 0) break;
+                int count = bytes / 2;
+                Buffer.BlockCopy(_captureBytes, 0, _capturePcm, 0, count * 2);
+                ProcessSamples(_capturePcm, count);
             }
+        }
+        catch { }
+    }
 
-            // RMS по тому, что реально уходит в кодировщик (после шумодава)
-            double sumSq = 0;
-            for (int i = 0; i < chunk; i++) sumSq += (double)chunkArr[i] * chunkArr[i];
-            float rms = (float)Math.Sqrt(sumSq / chunk) / short.MaxValue;
-            OnLevel?.Invoke(Math.Min(1f, rms * 8f));
-
-            int room = Math.Min(FrameSamples - _accumulatedSamples, chunk);
-            Array.Copy(chunkArr, 0, _accum, _accumulatedSamples, room);
-            _accumulatedSamples += room;
-            offset += chunk;
-
-            if (_accumulatedSamples >= FrameSamples)
+    private void ProcessSamples(short[] samples, int count)
+    {
+        lock (_codecLock)
+        {
+            if (_disposed) return;
+            if (_noiseSuppressionEnabled)
             {
-                SendOpusFrame();
+                int offset = 0;
+                while (offset < count)
+                {
+                    int take = Math.Min(RnnoiseFrame - _nrInCount, count - offset);
+                    Array.Copy(samples, offset, _nrIn, _nrInCount, take);
+                    _nrInCount += take;
+                    offset += take;
+                    if (_nrInCount == RnnoiseFrame)
+                    {
+                        _nrInCount = 0;
+                        _rnnoise.Process(_nrIn, 0, RnnoiseFrame, _nrOut, 0);
+                        AppendSamples(_nrOut, 0, RnnoiseFrame);
+                    }
+                }
+            }
+            else
+            {
+                AppendSamples(samples, 0, count);
             }
         }
     }
 
-    private async void SendOpusFrame()
+    private void AppendSamples(short[] samples, int offset, int count)
+    {
+        if (count <= 0) return;
+
+        double sumSq = 0;
+        for (int i = 0; i < count; i++)
+        {
+            double v = samples[offset + i];
+            sumSq += v * v;
+        }
+        float rms = (float)Math.Sqrt(sumSq / count) / short.MaxValue;
+        OnLevel?.Invoke(Math.Min(1f, rms * 8f));
+
+        int pos = offset;
+        int end = offset + count;
+        while (pos < end)
+        {
+            int room = FrameSamples - _accumulatedSamples;
+            int take = Math.Min(room, end - pos);
+            Array.Copy(samples, pos, _accum, _accumulatedSamples, take);
+            _accumulatedSamples += take;
+            pos += take;
+            if (_accumulatedSamples >= FrameSamples)
+                SendOpusFrame();
+        }
+    }
+
+    private void SendOpusFrame()
     {
         if (MicMuted)
         {
             _accumulatedSamples = 0; // mute: фрейм отбрасывается, не кодируется
             return;
         }
-        if (_accumulatedSamples < FrameSamples) return;
-        try
+        byte[]? frame = null;
+        lock (_codecLock)
         {
-            var output = new byte[MaxBytesInFrame];
-            int len = _encoder.Encode(_accum.AsSpan(), FrameSamples, output.AsSpan(), output.Length);
-            if (len > 0)
+            if (!_disposed)
             {
-                var frame = new byte[len];
-                Array.Copy(output, 0, frame, 0, len);
-                await _ws.SendBinaryAsync(frame);
+                try
+                {
+                    int len = _encoder.Encode(_accum.AsSpan(), FrameSamples, _encodeOut.AsSpan(), _encodeOut.Length);
+                    if (len > 0)
+                    {
+                        frame = new byte[len];
+                        Array.Copy(_encodeOut, 0, frame, 0, len);
+                    }
+                }
+                catch { }
             }
         }
-        catch { }
         _accumulatedSamples = 0;
+        if (frame != null) _ = SendFrameAsync(frame);
     }
 
-    public void OnInboundFrame(byte[] opus)
+    private async Task SendFrameAsync(byte[] frame)
     {
+        // Drop a frame rather than queueing stale audio when the link is slow.
+        if (Interlocked.Exchange(ref _sending, 1) == 1) return;
+        try { await _ws.SendBinaryAsync(frame); }
+        catch { }
+        finally { Interlocked.Exchange(ref _sending, 0); }
+    }
+
+    /// <summary>Called from the WS receive thread: decode is kept off the UI thread.
+    /// Frame layout: 4-byte big-endian sender id + 2-byte frame sequence + opus payload.</summary>
+    public void OnInboundFrame(byte[] frame)
+    {
+        var outBuffer = _outBuffer;
+        if (_disposed || outBuffer == null) return;
         if (SpeakerMuted)
         {
-            try { _outBuffer?.ClearBuffer(); } catch { } // мгновенная тишина, буфер чист
+            try { outBuffer.ClearBuffer(); } catch { } // мгновенная тишина, буфер чист
             return;
         }
-        if (_output == null || _outBuffer == null) return;
-        try
+        if (frame.Length <= 6) return;
+        int senderId = (int)BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan());
+        int seq = BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(4));
+        lock (_codecLock)
         {
-            var outSamples = new short[FrameSamples];
-            int len = _decoder.Decode(opus.AsSpan(), opus.Length, outSamples.AsSpan(), FrameSamples, false);
-            if (len > 0)
+            if (_disposed) return;
+            long now = Environment.TickCount64;
+            var state = GetState(senderId, now);
+            _decoderLastSeen[senderId] = now;
+            try
             {
-                var bytes = new byte[len * 2];
-                Buffer.BlockCopy(outSamples, 0, bytes, 0, len * 2);
-                _outBuffer.AddSamples(bytes, 0, len * 2);
+                var decoder = state.Decoder;
+                if (state.NextSeq < 0) state.NextSeq = seq;
+                int diff = unchecked((short)(seq - (ushort)state.NextSeq)); // handles 16-bit wrap
+                if (diff < 0)
+                {
+                    if (diff > -MaxPlcFrames) return; // slightly late/duplicate: drop
+                    state.NextSeq = seq;             // far behind (long mute/reconnect): resync
+                }
+                else if (diff <= MaxPlcFrames)
+                {
+                    // Loss concealment for the missing frames (opus PLC on empty packet).
+                    for (int i = 0; i < diff; i++)
+                    {
+                        int plcLen = decoder.Decode(Span<byte>.Empty, 0, _decodeOut.AsSpan(), FrameSamples, false);
+                        if (plcLen > 0) AppendDecoded(outBuffer, plcLen);
+                    }
+                }
+                int len = decoder.Decode(frame.AsSpan(6), frame.Length - 6, _decodeOut.AsSpan(), FrameSamples, false);
+                if (len > 0) AppendDecoded(outBuffer, len);
+                state.NextSeq = (seq + 1) & 0xFFFF;
             }
+            catch { }
         }
-        catch { }
+    }
+
+    private void AppendDecoded(BufferedWaveProvider outBuffer, int len)
+    {
+        Buffer.BlockCopy(_decodeOut, 0, _decodeBytes, 0, len * 2);
+        outBuffer.AddSamples(_decodeBytes, 0, len * 2);
+    }
+
+    // Caller holds _codecLock.
+    private SenderState GetState(int senderId, long now)
+    {
+        if (_decoders.TryGetValue(senderId, out var existing)) return existing;
+
+        if (now >= _decoderPruneAt)
+        {
+            _decoderPruneAt = now + 1000;
+            foreach (var id in _decoderLastSeen.Where(kv => now - kv.Value > DecoderIdleMs).Select(kv => kv.Key).ToList())
+                DropState(id);
+        }
+        while (_decoders.Count >= MaxDecoders)
+            DropState(_decoderLastSeen.MinBy(kv => kv.Value).Key);
+
+        var state = new SenderState();
+        _decoders[senderId] = state;
+        return state;
+    }
+
+    private void DropState(int senderId)
+    {
+        _decoderLastSeen.Remove(senderId);
+        if (_decoders.Remove(senderId, out var s))
+        {
+            try { s.Decoder.Dispose(); } catch { }
+        }
     }
 
     public void Dispose()
     {
         Stop();
-        _encoder.Dispose();
-        _decoder.Dispose();
-        _rnnoise.Dispose();
+        lock (_codecLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _encoder.Dispose();
+            foreach (var s in _decoders.Values)
+            {
+                try { s.Decoder.Dispose(); } catch { }
+            }
+            _decoders.Clear();
+            _decoderLastSeen.Clear();
+            _rnnoise.Dispose();
+        }
     }
 }

@@ -28,7 +28,8 @@ sudo mkdir -p /opt/voxa/server
 #   или tar -c --exclude=__pycache__ -C server app requirements.txt | ssh ... 'tar -x -C /opt/voxa/server'
 sudo -u voxa python3 -m venv /opt/voxa/server/.venv
 sudo -u voxa /opt/voxa/server/.venv/bin/pip install --no-cache-dir -r /opt/voxa/server/requirements.txt
-# секрет JWT (подставить в unit ниже вместо change-me-in-production):
+# секрет JWT: можно не задавать — при первом старте сгенерируется .jwt_secret рядом с БД;
+# либо задать явно (подставить в unit ниже вместо change-me-in-production):
 python3 -c "import secrets; print(secrets.token_hex(32))"
 sudo ufw allow 56921/tcp   # если ufw активен; на OpenWrt — см. deploy/openwrt-install.md
 ```
@@ -71,20 +72,26 @@ journalctl -u voxa -f        # логи сервера
 | `VOXA_HOST` | `0.0.0.0` | Адрес прослушивания |
 | `VOXA_PORT` | `56921` | Порт (непопулярная зона 49152–65535) |
 | `VOXA_DB` | `./voxa.db` | Путь к SQLite |
-| `VOXA_JWT_SECRET` | `dev-secret-change-me` | Секрет подписи JWT (обязательно сменить в проде) |
+| `VOXA_JWT_SECRET` | генерируется в `.jwt_secret` рядом с БД | Секрет подписи JWT; если не задан — при первом старте создаётся случайный и сохраняется в файл |
 
 ## HTTP API
 | Метод | Путь | Auth | Описание |
 |---|---|---|---|
 | POST | `/register` | — | `{username, password}` → `201 {id, username, role}` |
-| POST | `/login` | — | `{username, password}` → `{token, username, role, id}` |
-| GET | `/me` | Bearer JWT | Текущий пользователь |
+| POST | `/login` | — | `{username, password}` → `{token, refresh_token, username, role, protected, id}` |
+| POST | `/auth/refresh` | — | `{refresh_token}` → новая пара токенов (старый refresh одноразовый) |
+| POST | `/auth/logout` | — | `{refresh_token}` → отзыв refresh-токена и всех access-токенов пользователя |
+| POST | `/ws-ticket` | Bearer JWT | → `{ticket, expires_in}` — одноразовый тикет (30 с) для WS |
+| GET | `/me` | Bearer JWT | Текущий пользователь (роль из БД) |
 | GET | `/channels` | Bearer JWT | Список каналов |
-| POST | `/admin/promote` | admin | `{username}` → повышает гостя до member |
+| POST | `/admin/set-role` | admin | `{username, role}` → смена роли (понижение — только владелец) + WS `role` |
 | POST | `/admin/rename-channel` | admin | `{channel_id, name}` → переименование канала (+ broadcast в WS) |
 
-## WebSocket `/ws?token=<JWT>`
-Сначала клиент получает `welcome {user, channels}`.
+`/login` и `/register` ограничены 10 запросами в минуту с IP (за `429`). Первый
+зарегистрированный пользователь (admin + protected) назначается атомарно в транзакции.
+
+## WebSocket `/ws?ticket=<одноразовый тикет>`
+Тикет выдаёт `POST /ws-ticket`; повторно/просроченный не принимается. Сначала клиент получает `welcome {user, channels}`.
 
 **Join канала**: `{"type":"join","channel_id":N}`
 → ответ `joined {channel_id, name, history:[...]}` (последние 50 сообщений)
@@ -94,10 +101,18 @@ journalctl -u voxa -f        # логи сервера
 Гостевая учетка имеет доступ к тексту.
 
 **Голос (opus binary)**: бинарный фрейм с opus-аудио.
-Только member/admin. Сервер пересылает всем остальным в том же канале.
+Только member/admin. Сервер пересылает всем остальным в том же канале, добавляя
+6-байтный префикс (big-endian `sender_id:uint32` + `seq:uint16` — номер кадра в этом
+подключении): клиент держит отдельный opus-декодер на отправителя, по разрыву `seq`
+вызывает opus PLC (до 200 мс, дальше ресинхронизация).
+Лимиты WS: `chat` — 15 сообщений / 5 с на соединение, бинарные кадры — 150 / 1 с (лишнее тихо
+отбрасывается), гость получает `error` не чаще раза в секунду. У каждого соединения своя
+очередь отправки: медленный клиент не тормозит рассылку другим (JSON-очередь переполнена —
+закрытие соединения, голосовые кадры при переполнении отбрасываются).
 
 **События от сервера**:
 - `channel_renamed {channel_id, name}` — после успешного переименования канала админом
+- `role {user}` — новая роль текущего подключения (сразу после `/admin/set-role`)
 
 **Ошибки**: `{"type":"error","error":"..."}`
 
@@ -106,7 +121,7 @@ journalctl -u voxa -f        # логи сервера
 server/
   app/
     config.py     # конфиг
-    db.py         # SQLite (aiosqlite): users, channels, messages
+    db.py         # SQLite (aiosqlite): users, channels, messages, refresh_tokens
     auth.py       # scrypt (stdlib hashlib) + JWT
     routes.py     # HTTP handlers + auth middleware
     ws.py         # WebSocket handlers

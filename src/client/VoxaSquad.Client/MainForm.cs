@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 
 namespace VoxaSquad.Client;
@@ -12,7 +13,7 @@ public sealed class MainForm : Form
     private bool _voiceJoined = false;
 
     private readonly WsClient _ws = new();
-    private AudioPipeline? _audio;
+    private volatile AudioPipeline? _audio;
 
     private readonly List<ServerApi.Channel> _channels = new();
     private bool _wsEventsWired = false;
@@ -31,6 +32,7 @@ public sealed class MainForm : Form
     private Button btnSpkMute = null!;
     private Button btnNoiseMute = null!;
     private bool _autoConnectStarted = false;
+    private bool _authBusy = false;
     private bool _suppressJoin = false;
     private TableLayoutPanel _rootLayout = null!;
     private SplitContainer _splitOuter = null!;
@@ -296,26 +298,41 @@ public sealed class MainForm : Form
 
     private async Task AutoLogin()
     {
-        try
+        int attempt = 0;
+        while (_settings.RefreshToken != "" && _token == "")
         {
-            var login = await ServerApi.RefreshAsync(_settings.ServerAddress, _settings.RefreshToken);
-            _settings.ApiToken = login.Token;
-            _settings.RefreshToken = login.RefreshToken; // ротация
-            _settings.Username = login.Username;
-            _settings.Save();
-            ApplySession(login.Token, login.Role, login.Protected == 1);
-            await ConnectWs();
-        }
-        catch (Exception ex)
-        {
-            SetHeaderStatus("Сессия истекла — войдите");
-            SetStatusBar(ex.Message);
-            _settings.ApiToken = "";
-            _settings.RefreshToken = "";
-            _settings.Save();
-            SetAuthVisible(true);
+            try
+            {
+                var login = await ServerApi.RefreshAsync(_settings.ServerAddress, _settings.RefreshToken);
+                if (_token != "") return; // user logged in manually while the request was in flight
+                _settings.ApiToken = login.Token;
+                _settings.RefreshToken = login.RefreshToken; // ротация
+                _settings.Username = login.Username;
+                _settings.Save();
+                ApplySession(login.Token, login.Role, login.Protected == 1);
+                await ConnectWs();
+                return;
+            }
+            catch (Exception ex) when (IsAuthRejected(ex))
+            {
+                SessionExpired(ex.Message);
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Network/server hiccup: keep tokens and retry until the server is back
+                // (or the user logs in manually, which sets _token and stops this loop).
+                attempt++;
+                SetHeaderStatus($"Сервер недоступен — повтор входа ({attempt})...");
+                SetStatusBar(ex.Message);
+                await Task.Delay(15000);
+            }
         }
     }
+
+    /// <summary>Only an explicit 401 from the server means the stored token is dead.</summary>
+    private static bool IsAuthRejected(Exception ex) =>
+        ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized };
 
     /// <summary>Применяет сессию: роль берётся только с сервера, в настройках её нет.</summary>
     private void ApplySession(string token, string role, bool actorProtected)
@@ -341,6 +358,8 @@ public sealed class MainForm : Form
 
     private void DoLogout()
     {
+        if (_settings.RefreshToken != "")
+            _ = ServerApi.LogoutAsync(_settings.ServerAddress, _settings.RefreshToken); // revoke on server
         _settings.ApiToken = "";
         _settings.RefreshToken = "";
         _settings.Save();
@@ -352,9 +371,13 @@ public sealed class MainForm : Form
         _currentChannelId = 0;
         _currentChannelName = "";
         _autoReconnect = false;
-        try { _audio?.Stop(); _audio?.Dispose(); } catch { }
+        var audio = _audio;
         _audio = null;
-        _voiceJoined = false;
+        if (audio != null)
+        {
+            audio.OnLevel -= OnMicLevel;
+            try { audio.Dispose(); } catch { }
+        }
         _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
         lblIdentity.Text = "";
         btnCreateChannel.Visible = false;
@@ -378,49 +401,95 @@ public sealed class MainForm : Form
             ApplySession(_token, user.Role, user.Protected == 1);
             await ConnectWs();
         }
+        catch (Exception ex) when (IsAuthRejected(ex))
+        {
+            SessionExpired(ex.Message);
+        }
         catch (Exception ex)
         {
-            SetHeaderStatus("Сессия недействительна");
-            SetStatusBar(ex.Message);
-            _settings.ApiToken = "";
-            _settings.Save();
-            SetAuthVisible(true);
+            // Legacy token without refresh: retry until the server answers or rejects it.
+            string lastError = ex.Message;
+            int attempt = 0;
+            while (_settings.ApiToken != "" && _token == "")
+            {
+                attempt++;
+                SetHeaderStatus($"Сервер недоступен — повтор подключения ({attempt})...");
+                SetStatusBar(lastError);
+                await Task.Delay(15000);
+                try
+                {
+                    var user = await ServerApi.GetMeAsync(_settings.ServerAddress, _token);
+                    _settings.Username = user.Username;
+                    ApplySession(_token, user.Role, user.Protected == 1);
+                    await ConnectWs();
+                    return;
+                }
+                catch (Exception ex2) when (IsAuthRejected(ex2))
+                {
+                    SessionExpired(ex2.Message);
+                    return;
+                }
+                catch (Exception ex2)
+                {
+                    lastError = ex2.Message;
+                }
+            }
         }
+    }
+
+    /// <summary>Revoked/expired session: drop tokens and return to the login form.</summary>
+    private void SessionExpired(string message)
+    {
+        _token = "";
+        _autoReconnect = false;
+        _settings.ApiToken = "";
+        _settings.RefreshToken = "";
+        _settings.Save();
+        _ws.Disconnect();
+        lblIdentity.Text = "";
+        btnCreateChannel.Visible = false;
+        SetAuthVisible(true);
+        SetHeaderStatus("Сессия истекла — войдите");
+        SetStatusBar(message);
     }
 
     private async Task ConnectWs()
     {
         try
         {
-            var wsUri = ServerApi.WsUri(_settings.ServerAddress, _token);
             if (!_wsEventsWired)
             {
                 _ws.OnMessage += OnMessage;
                 _ws.OnBinary += OnBinary;
-                _ws.OnClosed += () => BeginInvoke(() => OnDisconnected());
+                _ws.OnClosed += () => PostToUi(OnDisconnected);
                 _wsEventsWired = true;
             }
+            var ticket = await ServerApi.CreateWsTicketAsync(_settings.ServerAddress, _token);
+            var wsUri = ServerApi.WsUri(_settings.ServerAddress, ticket);
             await _ws.ConnectAsync(wsUri.ToString());
             SetHeaderStatus("Подключено");
+            if (ServerApi.IsInsecure(_settings.ServerAddress))
+                SetStatusBar("⚠ Соединение без шифрования (http://) — пароль и токены передаются открыто");
             await RefreshChannels();
             await EnsureJoined(); // гарантированный вход в канал при подключении
         }
         catch (Exception ex)
         {
-            SetHeaderStatus("Не подключено");
+            if (IsAuthRejected(ex))
+            {
+                SessionExpired(ex.Message);
+                return;
+            }
             SetStatusBar(ex.Message);
+            OnDisconnected();
         }
     }
 
     private void OnDisconnected()
     {
         SetHeaderStatus("Отключено");
-        BeginInvoke(() => lblChannelTitle.Text = "Канал: —");
-        _voiceJoined = false;
-        btnVoice.Text = "🎤 Присоединиться к голосу";
-        lblVoiceState.Text = "Голос: вы не в канале";
-        RefreshMuteButtons();
-        try { _audio?.Stop(); _audio = null; } catch { }
+        lblChannelTitle.Text = "Канал: —";
+        EndVoice();
 
         if (!_autoReconnect && _token != "")
         {
@@ -429,25 +498,36 @@ public sealed class MainForm : Form
         }
     }
 
+    private void PostToUi(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated) return;
+        try { BeginInvoke(action); }
+        catch (InvalidOperationException) { } // includes ObjectDisposedException
+    }
+
     private async Task AutoReconnectLoop()
     {
-        while (_autoReconnect && !_ws.IsConnected)
+        try
         {
-            _reconnectAttempts++;
-            SetHeaderStatus($"Переподключение ({_reconnectAttempts})...");
-            await Task.Delay(3000);
-            if (!_ws.IsConnected)
+            while (_autoReconnect && !_ws.IsConnected)
             {
-                try { await ConnectWs(); } catch { }
+                _reconnectAttempts++;
+                SetHeaderStatus($"Переподключение ({_reconnectAttempts})...");
+                await Task.Delay(3000);
+                if (_autoReconnect && !_ws.IsConnected)
+                {
+                    try { await ConnectWs(); } catch { }
+                }
             }
+        }
+        finally
+        {
+            _autoReconnect = false;
         }
         if (_ws.IsConnected)
         {
             _reconnectAttempts = 0;
             SetHeaderStatus("Подключено");
-            // Re-join the current channel after reconnect.
-            if (_currentChannelId > 0)
-                await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
         }
     }
 
@@ -458,74 +538,74 @@ public sealed class MainForm : Form
 
     #region messages
 
-    private void OnMessage(JsonElement msg)
+    // Called on the WS receive thread: all shared state is touched on the UI thread only.
+    private void OnMessage(JsonElement msg) => PostToUi(() => HandleMessage(msg));
+
+    private void HandleMessage(JsonElement msg)
     {
-        var type = msg.GetProperty("type").GetString();
-        switch (type)
+        if (!msg.TryGetProperty("type", out var typeEl)) return;
+        switch (typeEl.GetString())
         {
             case "welcome":
                 if (msg.TryGetProperty("user", out var u))
                 {
-                    _role = u.GetProperty("role").GetString() ?? "";
-                    _actorProtected = u.TryGetProperty("protected", out var pr) && pr.GetInt32() == 1;
-                    var uname = u.GetProperty("username").GetString() ?? "";
-                    BeginInvoke(() => {
-                        lblIdentity.Text = $"{uname} ({_role})";
-                        btnCreateChannel.Visible = _role == "admin";
-                    });
+                    _role = u.TryGetProperty("role", out var roleEl) ? roleEl.GetString() ?? "" : "";
+                    _actorProtected = u.TryGetProperty("protected", out var pr) && pr.ValueKind == JsonValueKind.Number && pr.GetInt32() == 1;
+                    var uname = u.TryGetProperty("username", out var unEl) ? unEl.GetString() ?? "" : "";
+                    lblIdentity.Text = $"{uname} ({_role})";
+                    btnCreateChannel.Visible = _role == "admin";
+                    if (_role == "guest" && _voiceJoined) EndVoice("Голос доступен только участникам (member) и админам");
                 }
                 if (msg.TryGetProperty("channels", out var chans))
                 {
                     _channels.Clear();
                     foreach (var c in chans.EnumerateArray())
                         _channels.Add(new ServerApi.Channel(c.GetProperty("id").GetInt32(), c.GetProperty("name").GetString() ?? ""));
-                    BeginInvoke(async () => { RenderChannelList(); await EnsureJoined(); });
+                    RenderChannelList();
+                    _ = EnsureJoined();
                 }
                 break;
             case "joined":
-                BeginInvoke(() => {
-                    if (msg.TryGetProperty("name", out var chName)) _currentChannelName = chName.GetString() ?? "";
-                    lblChannelTitle.Text = $"Канал: {_currentChannelName}";
-                    if (msg.TryGetProperty("users", out var jusers))
-                        _channelUsers[msg.GetProperty("channel_id").GetInt32()] = ParseUsers(jusers);
-                    RenderUsers();
-                    if (msg.TryGetProperty("history", out var history))
-                    {
-                        rtbChat.Clear();
-                        int count = 0;
-                        foreach (var m in history.EnumerateArray()) { AppendChatLine(m); count++; }
-                        if (count == 0)
-                            AppendSystemLine($"— Вы в канале «{_currentChannelName}». История пуста — напишите сообщение. —");
-                    }
-                });
+                if (msg.TryGetProperty("name", out var chName)) _currentChannelName = chName.GetString() ?? "";
+                lblChannelTitle.Text = $"Канал: {_currentChannelName}";
+                if (msg.TryGetProperty("users", out var jusers) && msg.TryGetProperty("channel_id", out var jcid))
+                    _channelUsers[jcid.GetInt32()] = ParseUsers(jusers);
+                RenderUsers();
+                if (msg.TryGetProperty("history", out var history))
+                {
+                    rtbChat.Clear();
+                    int count = 0;
+                    foreach (var m in history.EnumerateArray()) { AppendChatLine(m); count++; }
+                    if (count == 0)
+                        AppendSystemLine($"— Вы в канале «{_currentChannelName}». История пуста — напишите сообщение. —");
+                }
                 break;
             case "channel_renamed":
-                BeginInvoke(() =>
+            {
+                var id = msg.GetProperty("channel_id").GetInt32();
+                var name = msg.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                for (int i = 0; i < _channels.Count; i++)
+                    if (_channels[i].Id == id) _channels[i] = _channels[i] with { Name = name };
+                if (_currentChannelId == id)
                 {
-                    var id = msg.GetProperty("channel_id").GetInt32();
-                    var name = msg.GetProperty("name").GetString() ?? "";
-                    for (int i = 0; i < _channels.Count; i++)
-                        if (_channels[i].Id == id) _channels[i] = _channels[i] with { Name = name };
-                    if (_currentChannelId == id)
-                    {
-                        _currentChannelName = name;
-                        lblChannelTitle.Text = $"Канал: {name}";
-                    }
-                    RenderChannelList();
-                });
+                    _currentChannelName = name;
+                    lblChannelTitle.Text = $"Канал: {name}";
+                }
+                RenderChannelList();
                 break;
+            }
             case "presence":
                 if (msg.TryGetProperty("channel_id", out var pid) && msg.TryGetProperty("users", out var pusers))
                 {
                     _channelUsers[pid.GetInt32()] = ParseUsers(pusers);
-                    BeginInvoke(() => RenderUsers());
+                    RenderUsers();
                 }
                 break;
             case "presence_all":
                 if (msg.TryGetProperty("users", out var ausers))
                 {
                     _allOnline = ParseAll(ausers);
-                    BeginInvoke(() => RenderUsers());
+                    RenderUsers();
                 }
                 break;
             case "channel_created":
@@ -533,42 +613,49 @@ public sealed class MainForm : Form
                 {
                     var cid = chEl.GetProperty("id").GetInt32();
                     var cname = chEl.GetProperty("name").GetString() ?? "";
-                    _channels.Add(new ServerApi.Channel(cid, cname));
-                    BeginInvoke(() => RenderChannelList());
+                    if (!_channels.Any(c => c.Id == cid))
+                        _channels.Add(new ServerApi.Channel(cid, cname));
+                    RenderChannelList();
                 }
                 break;
             case "channel_deleted":
+            {
                 int did = msg.GetProperty("channel_id").GetInt32();
                 _channels.RemoveAll(c => c.Id == did);
                 _channelUsers.Remove(did);
-                BeginInvoke(async () =>
+                if (_currentChannelId == did)
                 {
-                    if (_currentChannelId == did)
-                    {
-                        _currentChannelId = 0;
-                        rtbChat.Clear();
-                    }
-                    RenderChannelList();
-                    await EnsureJoined();
-                });
+                    _currentChannelId = 0;
+                    rtbChat.Clear();
+                }
+                RenderChannelList();
+                _ = EnsureJoined();
                 break;
+            }
             case "chat":
-                BeginInvoke(() => AppendChatLine(msg));
+                AppendChatLine(msg);
+                break;
+            case "role":
+                if (msg.TryGetProperty("user", out var ru))
+                {
+                    _role = ru.TryGetProperty("role", out var rr) ? rr.GetString() ?? "" : "";
+                    _actorProtected = ru.TryGetProperty("protected", out var rp) && rp.ValueKind == JsonValueKind.Number && rp.GetInt32() == 1;
+                    var rname = ru.TryGetProperty("username", out var rn) ? rn.GetString() ?? "" : _settings.Username;
+                    lblIdentity.Text = $"{rname} ({_role})";
+                    btnCreateChannel.Visible = _role == "admin";
+                    if (_role == "guest" && _voiceJoined) EndVoice("Голос доступен только участникам (member) и админам");
+                    RenderUsers();
+                }
                 break;
             case "error":
                 var err = msg.TryGetProperty("error", out var e) ? e.GetString() : "";
-                BeginInvoke(() => SetStatusBar($"Ошибка: {err}"));
+                SetStatusBar($"Ошибка: {err}");
                 break;
         }
     }
 
-    private void OnBinary(byte[] payload)
-    {
-        BeginInvoke(new Action(() =>
-        {
-            if (_audio != null && _voiceJoined) _audio.OnInboundFrame(payload);
-        }));
-    }
+    // Called on the WS receive thread: decode/playback stays off the UI thread.
+    private void OnBinary(byte[] payload) => _audio?.OnInboundFrame(payload);
 
     /// <summary>Сервисная строка (приглушённый цвет) — подтверждения действий, не история чата.</summary>
     private void AppendSystemLine(string text)
@@ -646,7 +733,10 @@ public sealed class MainForm : Form
         {
             await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
         }
-        catch { }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Нет соединения с сервером: {ex.Message}");
+        }
     }
 
     private async Task OnChannelSelected()
@@ -661,21 +751,21 @@ public sealed class MainForm : Form
             SetStatusBar("Нет соединения с сервером — канал не загружен");
             return;
         }
-        await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
+        try
+        {
+            await _ws.SendJsonAsync(new { type = "join", channel_id = _currentChannelId });
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Ошибка выбора канала: {ex.Message}");
+        }
     }
 
     private async void ToggleVoice()
     {
         if (_voiceJoined)
         {
-            _audio?.Stop();
-            _audio?.Dispose();
-            _audio = null;
-            _voiceJoined = false;
-            btnVoice.Text = "🎤 Присоединиться к голосу";
-            pbrMic.Value = 0;
-            lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
-            lblVoiceState.Text = "Голос: вы не в канале";
+            EndVoice();
             return;
         }
         if (_currentChannelId == 0)
@@ -683,17 +773,24 @@ public sealed class MainForm : Form
             ShowVoiceError("Сначала выберите канал");
             return;
         }
+        if (_role == "guest")
+        {
+            ShowVoiceError("Голос доступен только участникам (member) и админам");
+            return;
+        }
         if (!_ws.IsConnected)
         {
             ShowVoiceError("Нет соединения с сервером — голос не будет транслироваться");
             return;
         }
+        AudioPipeline? audio = null;
         try
         {
-            _audio = new AudioPipeline(_ws);
-            _audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
-            _audio.OnLevel += OnMicLevel;
-            _audio.Start();
+            audio = new AudioPipeline(_ws);
+            audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
+            audio.OnLevel += OnMicLevel;
+            audio.Start();
+            _audio = audio;
             _voiceJoined = true;
             btnVoice.Text = "🎤 Покинуть голос";
             RefreshMuteButtons();
@@ -703,18 +800,51 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            ShowVoiceError($"Ошибка аудио: {ex.Message}");
+            if (audio != null)
+            {
+                audio.OnLevel -= OnMicLevel;
+                try { audio.Dispose(); } catch { }
+            }
+            _audio = null;
             _voiceJoined = false;
+            pbrMic.Value = 0;
+            btnVoice.Text = "🎤 Присоединиться к голосу";
+            RefreshMuteButtons();
+            ShowVoiceError($"Ошибка аудио: {ex.Message}");
+        }
+    }
+
+    /// <summary>Stops audio (capture + playback) and resets the voice UI.</summary>
+    private void EndVoice(string? error = null)
+    {
+        var audio = _audio;
+        _audio = null;
+        _voiceJoined = false;
+        if (audio != null)
+        {
+            audio.OnLevel -= OnMicLevel;
+            try { audio.Dispose(); } catch { }
+        }
+        pbrMic.Value = 0;
+        btnVoice.Text = "🎤 Присоединиться к голосу";
+        RefreshMuteButtons();
+        if (error != null)
+        {
+            lblVoiceState.ForeColor = Color.FromArgb(240, 90, 90);
+            lblVoiceState.Text = $"Голос: {error}";
+            SetStatusBar(error);
+        }
+        else
+        {
+            lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
+            lblVoiceState.Text = "Голос: вы не в канале";
         }
     }
 
     private void ShowVoiceError(string text)
     {
-        BeginInvoke(() =>
-        {
-            lblVoiceState.ForeColor = Color.FromArgb(240, 90, 90);
-            lblVoiceState.Text = $"Голос: {text}";
-        });
+        lblVoiceState.ForeColor = Color.FromArgb(240, 90, 90);
+        lblVoiceState.Text = $"Голос: {text}";
         SetStatusBar(text);
     }
 
@@ -784,10 +914,11 @@ public sealed class MainForm : Form
         var now = DateTime.UtcNow;
         if ((now - _lastLevelUi).TotalMilliseconds < 60) return;
         _lastLevelUi = now;
-        BeginInvoke(() =>
+        PostToUi(() =>
         {
-            if (!_voiceJoined || _audio == null) return;
-            if (_audio.MicMuted) { pbrMic.Value = 0; return; } // mute: meter frozen at zero
+            var audio = _audio;
+            if (!_voiceJoined || audio == null) return;
+            if (audio.MicMuted) { pbrMic.Value = 0; return; } // mute: meter frozen at zero
             pbrMic.Value = Math.Min(100, (int)(level * 100));
             lblVoiceState.Text = level > 0.1f
                 ? $"Голос: 🎤 вы говорите — «{_currentChannelName}»"
@@ -799,12 +930,20 @@ public sealed class MainForm : Form
     {
         var text = txtMsg.Text.Trim();
         if (text.Length == 0 || !_ws.IsConnected) return;
-        txtMsg.Clear();
-        await _ws.SendJsonAsync(new { type = "chat", text });
+        try
+        {
+            await _ws.SendJsonAsync(new { type = "chat", text });
+            txtMsg.Clear();
+        }
+        catch (Exception ex)
+        {
+            SetStatusBar($"Сообщение не отправлено: {ex.Message}");
+        }
     }
 
     private async Task DoLogin(bool isRegister)
     {
+        if (_authBusy) return;
         var username = txtUsername.Text.Trim();
         var password = txtPassword.Text;
         if (username.Length == 0 || password.Length == 0)
@@ -812,18 +951,28 @@ public sealed class MainForm : Form
             SetHeaderStatus("Введите имя и пароль");
             return;
         }
-        _settings.ServerAddress = txtServer.Text.Trim();
-        _settings.Username = username;
-        _settings.Save();
-
+        _authBusy = true;
+        btnLogin.Enabled = btnRegister.Enabled = false;
         try
         {
+            _settings.ServerAddress = txtServer.Text.Trim();
+            _settings.Username = username;
+            _settings.Save();
+
             if (isRegister)
             {
-                var res = await ServerApi.RegisterAsync(_settings.ServerAddress, username, password);
-                if ((int)res.StatusCode != 201 && (int)res.StatusCode != 409)
+                try
                 {
-                    SetHeaderStatus($"Регистрация: {res.StatusCode}");
+                    await ServerApi.RegisterAsync(_settings.ServerAddress, username, password);
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+                {
+                    // Username already exists: fall through to login with the given password.
+                }
+                catch (HttpRequestException ex)
+                {
+                    SetHeaderStatus("Регистрация не удалась");
+                    SetStatusBar(ex.Message);
                     return;
                 }
             }
@@ -844,6 +993,11 @@ public sealed class MainForm : Form
         {
             SetHeaderStatus("Ошибка входа");
             SetStatusBar(ex.Message);
+        }
+        finally
+        {
+            _authBusy = false;
+            btnLogin.Enabled = btnRegister.Enabled = true;
         }
     }
 
@@ -909,8 +1063,13 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        _audio?.Stop();
-        _audio?.Dispose();
+        var audio = _audio;
+        _audio = null;
+        if (audio != null)
+        {
+            audio.OnLevel -= OnMicLevel;
+            try { audio.Dispose(); } catch { }
+        }
         _ws.Disconnect();
         if (WindowState == FormWindowState.Normal)
         {
@@ -920,9 +1079,10 @@ public sealed class MainForm : Form
             _settings.WindowY = Location.Y;
             _settings.WindowMaximized = false;
         }
-        else
+        else if (WindowState == FormWindowState.Maximized)
         {
-            // при maximize не затираем оконную геометрию — только флаг состояния
+            // при maximize не затираем оконную геометрию — только флаг состояния;
+            // minimized (закрытие из трея/панели) не меняет ни геометрию, ни флаг
             _settings.WindowMaximized = true;
         }
         _settings.LeftSplit = _splitOuter.SplitterDistance;
@@ -1006,6 +1166,7 @@ public sealed class MainForm : Form
             menu.Items.Add(del);
         }
         if (menu.Items.Count == 0) return;
+        menu.Closed += (_, _) => menu.Dispose();
         menu.Show(lstChannels, e.Location);
     }
 
@@ -1079,6 +1240,22 @@ public sealed class MainForm : Form
             promote.Click += async (_, _) => await SetRoleViaMenu(target.Username, "admin");
             menu.Items.Add(promote);
         }
+        // owner (protected admin) can switch non-admin roles: guest <-> member
+        if (_actorProtected && target.Role != "admin" && target.Protected == 0)
+        {
+            if (target.Role != "member")
+            {
+                var toMember = new ToolStripMenuItem($"Сделать {target.Username} member");
+                toMember.Click += async (_, _) => await SetRoleViaMenu(target.Username, "member");
+                menu.Items.Add(toMember);
+            }
+            if (target.Role != "guest")
+            {
+                var toGuest = new ToolStripMenuItem($"Сделать {target.Username} guest");
+                toGuest.Click += async (_, _) => await SetRoleViaMenu(target.Username, "guest");
+                menu.Items.Add(toGuest);
+            }
+        }
         // demote admin -> member/guest: только владелец (protected Admin)
         if (_actorProtected && target.Role == "admin" && target.Protected == 0)
         {
@@ -1090,6 +1267,7 @@ public sealed class MainForm : Form
             menu.Items.Add(toGuest);
         }
         if (menu.Items.Count == 0) return;
+        menu.Closed += (_, _) => menu.Dispose();
         menu.Show(lstUsers, e.Location);
     }
 
@@ -1121,23 +1299,7 @@ public sealed class MainForm : Form
     {
         base.OnShown(e);
         RestoreSplits();
-        // диагностика раскладки: bounds всех контролов — в %TEMP%\voxa-layout.log
-        try
-        {
-            var sb = new System.Text.StringBuilder();
-            DumpBounds(sb, this, 0);
-            File.WriteAllText(Path.Combine(Path.GetTempPath(), "voxa-layout.log"), sb.ToString());
-        }
-        catch { }
     }
-
-    private static void DumpBounds(System.Text.StringBuilder sb, Control c, int depth)
-    {
-        sb.AppendLine(new string(' ', depth * 2) + $"{c.GetType().Name} '{Truncate(c.Text)}' bounds={c.Bounds} vis={c.Visible}");
-        foreach (Control child in c.Controls) DumpBounds(sb, child, depth + 1);
-    }
-
-    private static string Truncate(string t) => t.Length > 24 ? t[..24] : t;
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
