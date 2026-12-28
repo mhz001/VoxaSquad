@@ -1,4 +1,5 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace VoxaSquad.Client;
@@ -39,6 +40,21 @@ public sealed class MainForm : Form
     private Button btnNoiseMute = null!;
     private ComboBox cboMicDevice = null!;
     private ComboBox cboSpkDevice = null!;
+    private readonly ToolTip toolTipMic = new();
+    private readonly ToolTip toolTipSpk = new();
+    private readonly ToolTip toolTipNoise = new();
+
+    // Глобальные хоткеи (работают, когда окно не в фокусе):
+    // Ctrl+Alt+V — голос вкл/выкл, M — микрофон, S — динамик, N — шумодав.
+    private const int HK_VOICE = 0xA1, HK_MIC = 0xA2, HK_SPK = 0xA3, HK_NOISE = 0xA4;
+    private bool _hotkeysRegistered = false;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    private const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002;
+    private const int WM_HOTKEY = 0x0312;
     private bool _autoConnectStarted = false;
     private bool _authBusy = false;
     private bool _suppressJoin = false;
@@ -251,21 +267,23 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
         };
-        // узкие фикс-кнопки + широкие комбо: центр ~510px, комбо получают по ~120px,
-        // выпадающий список — 300px (полные имена устройств видны при раскрытии)
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104f));
+        // квадратные иконки-кнопки (48px) + широкие комбо устройств.
+        // Состояние кодируется иконкой И цветом — текст не нужен, место экономится.
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112f));
-        btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤 Микрофон вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
+        btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnMicMute.Click += (_, _) => ToggleMicMute();
-        btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊 Динамик вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        toolTipMic.SetToolTip(btnMicMute, "Микрофон (Ctrl+Alt+M)");
+        btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnSpkMute.Click += (_, _) => ToggleSpeakerMute();
-        // Шумодав — единственная бинарная ручка: дефолты модели RNNoise оптимальны,
-        // процентного wet/dry mix в UI нет (осознанно убран как бессмысленный)
-        btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹 Шумодав вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        toolTipSpk.SetToolTip(btnSpkMute, "Динамик (Ctrl+Alt+S)");
+        // Шумодав — единственная бинарная ручка: дефолты модели RNNoise оптимальны
+        btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
+        toolTipNoise.SetToolTip(btnNoiseMute, "Шумодав RNNoise (Ctrl+Alt+N)");
         // выбор устройств: комбо микрофон/динамик; «(по умолчанию)» — пустой выбор
         cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(4, 2, 4, 2), DropDownWidth = 320, Enabled = false };
         cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
@@ -329,6 +347,7 @@ public sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        RegisterHotkeys();
         if (_autoConnectStarted) return;
         _autoConnectStarted = true;
         if (_settings.RefreshToken != "")
@@ -337,6 +356,52 @@ public sealed class MainForm : Form
         {
             _token = _settings.ApiToken;  // legacy: токен из старых настроек
             _ = TryAutoConnect();
+        }
+    }
+
+    /// <summary>Регистрирует глобальные хоткеи на handle формы; при занятой комбинации
+    /// (другое приложение) — молча пропускает конкретный хоткей, остальным работает.</summary>
+    private void RegisterHotkeys()
+    {
+        if (_hotkeysRegistered || !IsHandleCreated) return;
+        _hotkeysRegistered = true;
+        TryRegister(HK_VOICE, (uint)Keys.V);
+        TryRegister(HK_MIC, (uint)Keys.M);
+        TryRegister(HK_SPK, (uint)Keys.S);
+        TryRegister(HK_NOISE, (uint)Keys.N);
+    }
+
+    private void TryRegister(int id, uint vk)
+    {
+        try { RegisterHotKey(Handle, id, MOD_CONTROL | MOD_ALT, vk); }
+        catch { }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY)
+        {
+            int id = m.LParam.ToInt32();
+            PostToUi(() => HandleHotkey(id));
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private void HandleHotkey(int id)
+    {
+        switch (id)
+        {
+            case HK_VOICE: ToggleVoice(); break;
+            case HK_MIC:
+                if (_audio != null) { ToggleMicMute(); SetStatusBar("Хоткей: микрофон переключён"); }
+                break;
+            case HK_SPK:
+                if (_audio != null) { ToggleSpeakerMute(); SetStatusBar("Хоткей: динамик переключён"); }
+                break;
+            case HK_NOISE:
+                if (_audio != null) { ToggleNoiseSuppression(); SetStatusBar("Хоткей: шумодав переключён"); }
+                break;
         }
     }
 
@@ -1058,18 +1123,22 @@ public sealed class MainForm : Form
         cboSpkDevice.Enabled = joined;
         bool micMuted = _audio?.MicMuted ?? false;
         bool spkMuted = _audio?.SpeakerMuted ?? false;
-        btnMicMute.Text = micMuted ? "🚫 Микрофон выкл" : "🎤 Микрофон вкл";
+        // иконка меняет состояние, цвет дублирует: зелёный=вкл, красный=выкл, серый=не в канале
+        btnMicMute.Text = micMuted ? "🚫" : "🎤";
         btnMicMute.BackColor = joined
             ? (micMuted ? Color.FromArgb(150, 60, 60) : Color.FromArgb(40, 167, 69))
             : Color.FromArgb(120, 120, 120);
-        btnSpkMute.Text = spkMuted ? "🔇 Динамик выкл" : "🔊 Динамик вкл";
+        toolTipMic.SetToolTip(btnMicMute, micMuted ? "Микрофон ВЫКЛ (Ctrl+Alt+M)" : "Микрофон вкл (Ctrl+Alt+M)");
+        btnSpkMute.Text = spkMuted ? "🔇" : "🔊";
         btnSpkMute.BackColor = joined
             ? (spkMuted ? Color.FromArgb(150, 60, 60) : Color.FromArgb(23, 162, 184))
             : Color.FromArgb(120, 120, 120);
+        toolTipSpk.SetToolTip(btnSpkMute, spkMuted ? "Динамик ВЫКЛ (Ctrl+Alt+S)" : "Динамик вкл (Ctrl+Alt+S)");
         bool noiseOn = _audio?.NoiseSuppressionEnabled ?? _settings.NoiseSuppression;
         btnNoiseMute.Enabled = joined;
-        btnNoiseMute.Text = noiseOn ? "🧹 Шумодав вкл" : "🚫 Шумодав выкл";
+        btnNoiseMute.Text = noiseOn ? "🧹" : "🚫";
         btnNoiseMute.BackColor = joined && noiseOn ? Color.FromArgb(40, 167, 69) : Color.FromArgb(120, 120, 120);
+        toolTipNoise.SetToolTip(btnNoiseMute, noiseOn ? "Шумодав ВКЛ (Ctrl+Alt+N)" : "Шумодав ВЫКЛ (Ctrl+Alt+N)");
     }
 
     private void ToggleMicMute()
@@ -1264,6 +1333,11 @@ public sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (_hotkeysRegistered && IsHandleCreated)
+        {
+            try { UnregisterHotKey(Handle, HK_VOICE); UnregisterHotKey(Handle, HK_MIC); UnregisterHotKey(Handle, HK_SPK); UnregisterHotKey(Handle, HK_NOISE); } catch { }
+            _hotkeysRegistered = false;
+        }
         var audio = _audio;
         _audio = null;
         if (audio != null)
