@@ -213,7 +213,7 @@ public sealed class MainForm : Form
         };
         main.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 138f));
+        main.RowStyles.Add(new RowStyle(SizeType.Absolute, 176f));
 
         // channel title bar (видимый индикатор текущего канала)
         lblChannelTitle = new Label {
@@ -225,14 +225,15 @@ public sealed class MainForm : Form
         // chat window
         rtbChat = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, Font = new Font("Consolas", 11f), BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(24, 26, 29), ForeColor = Color.FromArgb(230, 230, 230), WordWrap = true };
 
-        // bottom controls (голос + отправка) — TLP: строки [отправка | голос]
+        // bottom controls — TLP: строки [отправка | голос | кнопки-тумблеры | устройства]
         var bottom = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
             Margin = new Padding(0), Padding = new Padding(0, 8, 0, 0), BackColor = Color.FromArgb(33, 37, 41),
         };
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 44f));
         bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 46f));
-        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 48f));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 42f));
+        bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 38f));
 
         var sendRow = new TableLayoutPanel {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
@@ -262,18 +263,15 @@ public sealed class MainForm : Form
         voiceRow.Controls.Add(lblVoiceState, 1, 0);
         voiceRow.Controls.Add(pbrMic, 2, 0);
 
-        // row 3: mute toggles + выбор устройств (комбо), enabled only while in voice channel
+        // row 3: квадратные кнопки-тумблеры (иконка+цвет = состояние), слева
         var togglesRow = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
-            Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
+            Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
+            Margin = new Padding(0), Padding = new Padding(8, 2, 8, 2), BackColor = Color.FromArgb(33, 37, 41),
         };
-        // квадратные иконки-кнопки (48px) + широкие комбо устройств.
-        // Состояние кодируется иконкой И цветом — текст не нужен, место экономится.
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 46f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
         // единый размер и вертикальные отступы у всех трёх кнопок — строка ровная
         // почти квадрат: колонка 48px, маргин 2 → кнопка ~44x40; иконка 12pt влезаает
         var sqMargin = new Padding(2, 2, 2, 2);
@@ -287,20 +285,35 @@ public sealed class MainForm : Form
         btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹", Font = new Font("Segoe UI Emoji", 12f), TextAlign = ContentAlignment.MiddleCenter, Margin = sqMargin, BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
         toolTipNoise.SetToolTip(btnNoiseMute, "Шумодав RNNoise (Ctrl+Alt+N)");
-        // выбор устройств: комбо микрофон/динамик; «(по умолчанию)» — пустой выбор
-        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 2, 2), DropDownWidth = 320, Enabled = false };
-        cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
-        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 2, 2), DropDownWidth = 320, Enabled = false };
-        cboSpkDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: false);
         togglesRow.Controls.Add(btnMicMute, 0, 0);
-        togglesRow.Controls.Add(cboMicDevice, 1, 0);
-        togglesRow.Controls.Add(btnSpkMute, 2, 0);
-        togglesRow.Controls.Add(cboSpkDevice, 3, 0);
-        togglesRow.Controls.Add(btnNoiseMute, 4, 0);
+        togglesRow.Controls.Add(btnSpkMute, 1, 0);
+        togglesRow.Controls.Add(btnNoiseMute, 2, 0);
+
+        // row 4: выбор устройств — два комбо с подписями, на своей строке (широкие)
+        var devicesRow = new TableLayoutPanel {
+            Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
+            Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
+        };
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74f));
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74f));
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8f));
+        var lblMicDev = new Label { Dock = DockStyle.Fill, Text = "🎤 Микрофон:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleLeft };
+        var lblSpkDev = new Label { Dock = DockStyle.Fill, Text = "🔊 Динамик:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleLeft };
+        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 6, 2), DropDownWidth = 320, Enabled = false };
+        cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
+        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 6, 2), DropDownWidth = 320, Enabled = false };
+        cboSpkDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: false);
+        devicesRow.Controls.Add(lblMicDev, 0, 0);
+        devicesRow.Controls.Add(cboMicDevice, 1, 0);
+        devicesRow.Controls.Add(lblSpkDev, 2, 0);
+        devicesRow.Controls.Add(cboSpkDevice, 3, 0);
 
         bottom.Controls.Add(sendRow, 0, 0);
         bottom.Controls.Add(voiceRow, 0, 1);
         bottom.Controls.Add(togglesRow, 0, 2);
+        bottom.Controls.Add(devicesRow, 0, 3);
 
         main.Controls.Add(lblChannelTitle, 0, 0);
         main.Controls.Add(rtbChat, 0, 1);
