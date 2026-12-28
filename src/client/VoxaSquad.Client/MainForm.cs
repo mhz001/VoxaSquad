@@ -251,11 +251,13 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
         };
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
+        // узкие фикс-кнопки + широкие комбо: центр ~510px, комбо получают по ~120px,
+        // выпадающий список — 300px (полные имена устройств видны при раскрытии)
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112f));
         btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤 Микрофон вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnMicMute.Click += (_, _) => ToggleMicMute();
         btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊 Динамик вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
@@ -265,9 +267,9 @@ public sealed class MainForm : Form
         btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹 Шумодав вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
         // выбор устройств: комбо микрофон/динамик; «(по умолчанию)» — пустой выбор
-        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(6, 2, 6, 2), Enabled = false };
+        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(4, 2, 4, 2), DropDownWidth = 320, Enabled = false };
         cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
-        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(6, 2, 6, 2), Enabled = false };
+        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(4, 2, 4, 2), DropDownWidth = 320, Enabled = false };
         cboSpkDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: false);
         togglesRow.Controls.Add(btnMicMute, 0, 0);
         togglesRow.Controls.Add(cboMicDevice, 1, 0);
@@ -895,7 +897,10 @@ public sealed class MainForm : Form
             RefreshMuteButtons();
             lblVoiceState.ForeColor = Color.FromArgb(200, 200, 200);
             lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}» — тишина";
-            SetStatusBar($"Вы в голосовом канале «{_currentChannelName}»");
+            // показываем фактические устройства — видно, что комбо заполнены и что реально используется
+            string micName = DeviceNameById(audio.ActualMicDeviceId, AudioPipeline.EnumerateCaptureDevices());
+            string spkName = DeviceNameById(audio.ActualSpkDeviceId, AudioPipeline.EnumerateRenderDevices());
+            SetStatusBar($"Вы в канале «{_currentChannelName}» · микрофон: {micName} · динамик: {spkName}");
         }
         catch (Exception ex)
         {
@@ -970,9 +975,19 @@ public sealed class MainForm : Form
     private void FillDeviceCombo(ComboBox combo, List<(string Id, string Name)> devices, string savedId, string? defaultId)
     {
         combo.Items.Clear();
+        if (devices.Count == 0)
+        {
+            combo.Items.Add("— нет активных устройств —");
+            combo.SelectedIndex = 0;
+            return;
+        }
         combo.Items.Add("(по умолчанию)");
         foreach (var (id, name) in devices)
-            combo.Items.Add(name == defaultId ? $"{name} — по умолчанию" : name);
+        {
+            // короткое имя в комбо (колонка узкая), полный список — в выпадающем (320px)
+            string shortName = name.Length > 26 ? name[..24] + "…" : name;
+            combo.Items.Add(name == defaultId ? $"{shortName} ★" : shortName);
+        }
         // сохранённый ID ищем по позиции: список идёт в том же порядке, что и devices
         int idx = 0;
         if (!string.IsNullOrWhiteSpace(savedId))
@@ -981,6 +996,14 @@ public sealed class MainForm : Form
                 if (devices[i].Id == savedId) { idx = i + 1; break; }
         }
         combo.SelectedIndex = Math.Min(idx, combo.Items.Count - 1);
+    }
+
+    private static string DeviceNameById(string? id, List<(string Id, string Name)> devices)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return "(по умолчанию)";
+        foreach (var (devId, name) in devices)
+            if (devId == id) return name;
+        return "(неизвестное устройство)";
     }
 
     /// <summary>Смена устройства в комбо: сохраняем ID и, если голос активен, пересоздаём пайплайн.</summary>
@@ -1031,6 +1054,8 @@ public sealed class MainForm : Form
         bool joined = _voiceJoined && _audio != null;
         btnMicMute.Enabled = joined;
         btnSpkMute.Enabled = joined;
+        cboMicDevice.Enabled = joined;
+        cboSpkDevice.Enabled = joined;
         bool micMuted = _audio?.MicMuted ?? false;
         bool spkMuted = _audio?.SpeakerMuted ?? false;
         btnMicMute.Text = micMuted ? "🚫 Микрофон выкл" : "🎤 Микрофон вкл";
