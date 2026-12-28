@@ -294,13 +294,14 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
         };
-        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74f));
+        // подписи без иконок (иконки уже есть на кнопках-тумблерах); ширина 92px — «Микрофон:» влезает без переноса
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92f));
         devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74f));
+        devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82f));
         devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         devicesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8f));
-        var lblMicDev = new Label { Dock = DockStyle.Fill, Text = "🎤 Микрофон:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleLeft };
-        var lblSpkDev = new Label { Dock = DockStyle.Fill, Text = "🔊 Динамик:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleLeft };
+        var lblMicDev = new Label { Dock = DockStyle.Fill, Text = "Микрофон:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 9f), TextAlign = ContentAlignment.MiddleLeft };
+        var lblSpkDev = new Label { Dock = DockStyle.Fill, Text = "Динамик:", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 9f), TextAlign = ContentAlignment.MiddleLeft };
         cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 6, 2), DropDownWidth = 320, Enabled = false };
         cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
         cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 2, 6, 2), DropDownWidth = 320, Enabled = false };
