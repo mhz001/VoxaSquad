@@ -177,9 +177,10 @@ public sealed class MainForm : Form
         lblIdentityCompact = new Label { AutoSize = true, ForeColor = Color.FromArgb(230, 230, 230), Font = new Font("Segoe UI", 9f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 8, 6, 0), Visible = false };
         // «Сервер ▾» — вернуть верхний блок (смена сервера/выход), когда он скрыт.
         // Фиксированная высота 20px + Anchor справа — кнопки не вылезают за 24px статусбара.
-        btnTopToggle = new Button { Text = "Сервер ▾", AutoSize = false, Height = 22, Width = 82, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 3, 4, 3), Anchor = AnchorStyles.Right, Visible = false };
+        var compactBtnFont = new Font("Segoe UI", 7.5f);
+        btnTopToggle = new Button { Text = "Сервер ▾", AutoSize = false, Height = 22, Width = 74, Font = compactBtnFont, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 3, 4, 3), Anchor = AnchorStyles.Right, Visible = false };
         btnTopToggle.Click += (_, _) => SetTopBlockVisible(!_topBlockVisible);
-        btnLogoutCompact = new Button { Text = "Выйти", AutoSize = false, Height = 22, Width = 64, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Right, Visible = false };
+        btnLogoutCompact = new Button { Text = "Выйти", AutoSize = false, Height = 22, Width = 56, Font = compactBtnFont, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 3, 8, 3), Anchor = AnchorStyles.Right, Visible = false };
         btnLogoutCompact.Click += (_, _) => DoLogout();
         statusBar.Controls.Add(lblStatusBar, 0, 0);
         statusBar.Controls.Add(lblIdentityCompact, 1, 0);
