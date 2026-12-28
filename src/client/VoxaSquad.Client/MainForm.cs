@@ -21,8 +21,14 @@ public sealed class MainForm : Form
     private int _reconnectAttempts = 0;
 
     // UI
-    private TextBox txtServer = null!;
+    private ComboBox cboServer = null!;
     private Label lblHeaderStatus = null!;
+    private Label lblIdentityCompact = null!;
+    private Button btnLogoutCompact = null!;
+    private Button btnTopToggle = null!;
+    private TableLayoutPanel _headerPanel = null!;
+    private Panel _authPanel = null!;
+    private bool _topBlockVisible = true;
     private TextBox txtUsername = null!;
     private TextBox txtPassword = null!;
     private Button btnLogin = null!;
@@ -106,20 +112,20 @@ public sealed class MainForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var headerServerLabel = new Label { Text = "Сервер:", ForeColor = Color.Gainsboro, AutoSize = true, Margin = new Padding(8, 12, 4, 0), Font = new Font("Segoe UI", 9f) };
-        txtServer = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "31.130.39.63:56921", Margin = new Padding(0, 6, 6, 6), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
-        // Enter в поле адреса сохраняет его — удобно при переезде сервера (например на роутер)
-        txtServer.KeyDown += (_, e) =>
+        // Комбобокс истории серверов: можно выбрать готовый или ввести новый (DropDown).
+        cboServer = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown, Margin = new Padding(0, 6, 6, 6), BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), FlatStyle = FlatStyle.Flat };
+        // Enter сохраняет выбранный/введённый адрес — удобно при переезде сервера
+        cboServer.KeyDown += (_, e) =>
         {
             if (e.KeyCode != Keys.Enter) return;
-            _settings.ServerAddress = txtServer.Text.Trim();
-            _settings.Save();
-            SetStatusBar("Адрес сохранён — при смене сервера войдите заново");
+            SaveServerAddress(cboServer.Text.Trim());
         };
         lblHeaderStatus = new Label { AutoSize = true, ForeColor = Color.Gainsboro, Margin = new Padding(0, 12, 10, 0), TextAlign = ContentAlignment.MiddleLeft };
         lblHeaderStatus.Text = "Не подключено";
         header.Controls.Add(headerServerLabel, 0, 0);
-        header.Controls.Add(txtServer, 1, 0);
+        header.Controls.Add(cboServer, 1, 0);
         header.Controls.Add(lblHeaderStatus, 2, 0);
+        _headerPanel = header;
         _rootLayout.Controls.Add(header, 0, 0);
 
         // auth panel
@@ -132,6 +138,10 @@ public sealed class MainForm : Form
         btnRegister.Click += async (_, _) => await DoLogin(true);
         btnLogout = new Button { Text = "Выйти", Dock = DockStyle.Left, Width = 90, Margin = new Padding(4, 12, 4, 8), FlatStyle = FlatStyle.Flat, Visible = false, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230) };
         btnLogout.Click += (_, _) => DoLogout();
+        // Компактный «Выйти» в статусбаре — виден только при активной сессии,
+        // когда верхний блок (шапка+вход) скрыт.
+        btnLogoutCompact = new Button { Text = "Выйти", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(6, 1, 8, 1), Visible = false };
+        btnLogoutCompact.Click += (_, _) => DoLogout();
         lblIdentity = new Label { Text = "", Dock = DockStyle.Right, AutoSize = true, Anchor = AnchorStyles.Right, Padding = new Padding(0, 15, 8, 0), Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Color.FromArgb(200, 200, 200) };
         authPanel.Controls.Add(lblIdentity);
         authPanel.Controls.Add(btnLogout);
@@ -139,6 +149,7 @@ public sealed class MainForm : Form
         authPanel.Controls.Add(btnLogin);
         authPanel.Controls.Add(txtPassword);
         authPanel.Controls.Add(txtUsername);
+        _authPanel = authPanel;
         _rootLayout.Controls.Add(authPanel, 0, 1);
 
         // channels (left) + create button under the list
@@ -154,9 +165,22 @@ public sealed class MainForm : Form
         leftCol.Controls.Add(lstChannels, 0, 0);
         leftCol.Controls.Add(btnCreateChannel, 0, 1);
 
-        // status bar (bottom-most)
-        lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0), BackColor = Color.FromArgb(33, 37, 41) };
-        _rootLayout.Controls.Add(lblStatusBar, 0, 3);
+        // status bar (bottom-most): текст слева, при сессии — имя и «Выйти» справа
+        var statusBar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0), Padding = new Padding(0), BackColor = Color.FromArgb(33, 37, 41) };
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0) };
+        lblIdentityCompact = new Label { AutoSize = true, ForeColor = Color.FromArgb(230, 230, 230), Font = new Font("Segoe UI", 9f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 5, 6, 0), Visible = false };
+        // «Сервер ▾» — вернуть верхний блок (смена сервера/выход), когда он скрыт
+        btnTopToggle = new Button { Text = "Сервер ▾", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 1, 4, 1), Visible = false };
+        btnTopToggle.Click += (_, _) => SetTopBlockVisible(!_topBlockVisible);
+        statusBar.Controls.Add(lblStatusBar, 0, 0);
+        statusBar.Controls.Add(lblIdentityCompact, 1, 0);
+        statusBar.Controls.Add(btnTopToggle, 2, 0);
+        statusBar.Controls.Add(btnLogoutCompact, 3, 0);
+        _rootLayout.Controls.Add(statusBar, 0, 3);
 
         // main content area (right/center) — TableLayoutPanel: строки [заголовок | чат | низ]
         var main = new TableLayoutPanel {
@@ -275,7 +299,7 @@ public sealed class MainForm : Form
     private void LoadSettings()
     {
         _settings = Settings.Load();
-        txtServer.Text = _settings.ServerAddress;
+        PopulateServerCombo();
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
         // Авто-сессия стартует в OnHandleCreated: в конструкторе ещё нет UI-контекста,
@@ -340,13 +364,13 @@ public sealed class MainForm : Form
         _token = token;
         _role = role;
         _actorProtected = actorProtected;
-        lblIdentity.Text = $"{_settings.Username} ({role})";
+        SetIdentity($"{_settings.Username} ({role})");
         btnCreateChannel.Visible = role == "admin";
-        SetAuthVisible(false);
+        SetTopBlockVisible(false);
     }
 
-    /// <summary>При активной сессии панель входа скрыта (как у аналогов — ты уже вошёл);
-    /// остаётся имя и кнопка «Выйти».</summary>
+    /// <summary>При активной сессии весь верхний блок скрыт (как у аналогов — ты уже вошёл);
+    /// имя и «Выйти» переезжают в компактный статусбар.</summary>
     private void SetAuthVisible(bool visible)
     {
         txtUsername.Visible = visible;
@@ -354,6 +378,7 @@ public sealed class MainForm : Form
         btnLogin.Visible = visible;
         btnRegister.Visible = visible;
         btnLogout.Visible = !visible;
+        SetTopBlockVisible(visible);
     }
 
     private void DoLogout()
@@ -379,7 +404,7 @@ public sealed class MainForm : Form
             try { audio.Dispose(); } catch { }
         }
         _ws.Disconnect(); // токен уже пуст — авто-реконнект не запустится
-        lblIdentity.Text = "";
+        SetIdentity("");
         btnCreateChannel.Visible = false;
         lblChannelTitle.Text = "Канал: —";
         rtbChat.Clear();
@@ -446,7 +471,7 @@ public sealed class MainForm : Form
         _settings.RefreshToken = "";
         _settings.Save();
         _ws.Disconnect();
-        lblIdentity.Text = "";
+        SetIdentity("");
         btnCreateChannel.Visible = false;
         SetAuthVisible(true);
         SetHeaderStatus("Сессия истекла — войдите");
@@ -531,8 +556,64 @@ public sealed class MainForm : Form
         }
     }
 
-    private void SetHeaderStatus(string text) => lblHeaderStatus.Text = text;
+    private void SetHeaderStatus(string text)
+    {
+        lblHeaderStatus.Text = text;
+        // Когда верхний блок скрыт (активная сессия), дублируем статус в статусбар,
+        // чтобы «Сервер недоступен — повтор подключения» и т.п. оставались видимыми.
+        if (!_topBlockVisible) SetStatusBar(text);
+    }
     private void SetStatusBar(string text) => lblStatusBar.Text = text;
+
+    /// <summary>Скрывает верхний блок (шапка с сервером + панель входа) при активной
+    /// сессии — место занимает только статусбар. «Сервер ▾» в статусбаре возвращает его.</summary>
+    private void SetTopBlockVisible(bool visible)
+    {
+        _topBlockVisible = visible;
+        _headerPanel.Visible = visible;
+        _authPanel.Visible = visible;
+        _rootLayout.RowStyles[0].Height = visible ? 40f : 0f;
+        _rootLayout.RowStyles[1].Height = visible ? 52f : 0f;
+        bool sessionActive = _token != "";
+        lblIdentityCompact.Visible = !visible && sessionActive;
+        btnLogoutCompact.Visible = !visible && sessionActive;
+        btnTopToggle.Visible = !visible;
+    }
+
+    /// <summary>Имя+роль видны и в скрытом верхнем блоке (компактно в статусбаре),
+    /// и в видимом auth-панели.</summary>
+    private void SetIdentity(string text)
+    {
+        lblIdentity.Text = text;
+        lblIdentityCompact.Text = text;
+    }
+
+    /// <summary>Сохраняет адрес сервера и ставит его первым в историю (кап 10).
+    /// Вызывается при входе, по Enter в комбобоксе и при авто-подключении.</summary>
+    private void SaveServerAddress(string address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return;
+        _settings.ServerAddress = address;
+        var hist = _settings.ServerHistory;
+        hist.RemoveAll(a => string.Equals(a, address, StringComparison.OrdinalIgnoreCase));
+        hist.Insert(0, address);
+        while (hist.Count > 10) hist.RemoveAt(hist.Count - 1);
+        _settings.Save();
+    }
+
+    /// <summary>Заполняет комбобокс историей серверов; текущий адрес — первым.
+    /// Пустая история → дефолтный адрес из Settings.</summary>
+    private void PopulateServerCombo()
+    {
+        cboServer.Items.Clear();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(_settings.ServerAddress) && seen.Add(_settings.ServerAddress))
+            cboServer.Items.Add(_settings.ServerAddress);
+        foreach (var a in _settings.ServerHistory)
+            if (!string.IsNullOrWhiteSpace(a) && seen.Add(a.Trim()))
+                cboServer.Items.Add(a.Trim());
+        cboServer.Text = _settings.ServerAddress;
+    }
 
     #endregion
 
@@ -552,7 +633,7 @@ public sealed class MainForm : Form
                     _role = u.TryGetProperty("role", out var roleEl) ? roleEl.GetString() ?? "" : "";
                     _actorProtected = u.TryGetProperty("protected", out var pr) && pr.ValueKind == JsonValueKind.Number && pr.GetInt32() == 1;
                     var uname = u.TryGetProperty("username", out var unEl) ? unEl.GetString() ?? "" : "";
-                    lblIdentity.Text = $"{uname} ({_role})";
+                    SetIdentity($"{uname} ({_role})");
                     btnCreateChannel.Visible = _role == "admin";
                     if (_role == "guest" && _voiceJoined) EndVoice("Голос доступен только участникам (member) и админам");
                 }
@@ -641,7 +722,7 @@ public sealed class MainForm : Form
                     _role = ru.TryGetProperty("role", out var rr) ? rr.GetString() ?? "" : "";
                     _actorProtected = ru.TryGetProperty("protected", out var rp) && rp.ValueKind == JsonValueKind.Number && rp.GetInt32() == 1;
                     var rname = ru.TryGetProperty("username", out var rn) ? rn.GetString() ?? "" : _settings.Username;
-                    lblIdentity.Text = $"{rname} ({_role})";
+                    SetIdentity($"{rname} ({_role})");
                     btnCreateChannel.Visible = _role == "admin";
                     if (_role == "guest" && _voiceJoined) EndVoice("Голос доступен только участникам (member) и админам");
                     RenderUsers();
@@ -955,7 +1036,7 @@ public sealed class MainForm : Form
         btnLogin.Enabled = btnRegister.Enabled = false;
         try
         {
-            _settings.ServerAddress = txtServer.Text.Trim();
+            SaveServerAddress(cboServer.Text.Trim());
             _settings.Username = username;
             _settings.Save();
 

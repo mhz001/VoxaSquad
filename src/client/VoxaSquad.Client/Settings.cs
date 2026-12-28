@@ -10,6 +10,10 @@ public class Settings
 {
     public string ServerAddress { get; set; } = "http://31.130.39.63:56921";
 
+    /// <summary>История адресов серверов (последний использованный — первый в списке).
+    /// Выбирается комбобоксом в шапке; по умолчанию — ServerAddress.</summary>
+    public List<string> ServerHistory { get; set; } = new();
+
     /// <summary>
     /// Access-токен. В файле хранится только в зашифрованном виде (DPAPI, текущий пользователь).
     /// </summary>

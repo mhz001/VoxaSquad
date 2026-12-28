@@ -83,6 +83,8 @@ USE_PROCD=1
 start_service() {
     procd_open_instance
     procd_set_param command /opt/voxa/start.sh
+    # 0.0.0.0: LAN ходит на http://<router>:56921, WAN закрыт firewall (правила на 56921 нет).
+    # 127.0.0.1: только loopback — ставить, если перед сервером Caddy на этом же роутере (tls.md).
     procd_set_param env VOXA_HOST=0.0.0.0 VOXA_PORT=56921 \
         VOXA_DB=/opt/voxa/voxa.db VOXA_JWT_SECRET=<ВСТАВИТЬ_СГЕНЕРИРОВАННЫЙ_СЕКРЕТ> 
     procd_set_param respawn 3600 5 0
@@ -101,7 +103,17 @@ logread | tail        # баннер сервера и порт 56921
 
 ## 6. Доступ извне
 
-**Белый IP у провайдера** — проброс порта на WAN:
+**Белый IP у провайдера** — ставим перед сервером Caddy (HTTPS + WSS, сертификат
+Let's Encrypt автоматически) и открываем наружу только 80/443. Пошагово:
+[`tls.md` → «Caddy на OpenWrt»](tls.md#caddy-на-openwrt-flint-2--gl-mt6000-aarch64).
+Сервер при этом слушает только `127.0.0.1:56921`; правило firewall на 56921 не нужно.
+
+**Есть VPS с nginx на 443 (VLESS/XHTTP)** — Caddy не нужен: добавляем отдельный
+SNI-поддомен в существующий nginx VPS и проксируем либо на Voxa на этом же VPS,
+либо через WireGuard на роутер. Конфиг и выпуск сертификата через свободный 80:
+[`tls.md` → «VPS: nginx уже на 443»](tls.md#vps-nginx-уже-на-443-vlessxhttp).
+
+Коротко, без Caddy (открытый HTTP на WAN — только для проверки, не для постоянной работы):
 
 ```sh
 uci add firewall rule
@@ -113,6 +125,11 @@ uci set firewall.@rule[-1].target='ACCEPT'
 uci commit firewall
 /etc/init.d/firewall restart
 ```
+
+При `VOXA_HOST=0.0.0.0` трафик идёт открытым текстом (клиент покажет предупреждение).
+LAN-клиентам это правило не нужно: `VOXA_HOST=0.0.0.0` + отсутствие правила на 56921
+= доступ только из LAN. С `VOXA_HOST=127.0.0.1` не работает даже LAN — только loopback
+(через Caddy или SSH-туннель `ssh -L 56921:127.0.0.1:56921 root@<router>`).
 
 **CGNAT** (белого IP нет) — не пробрасывать ничего: друзья подключаются через встроенный
 WireGuard server Flint 2 (туннель в локальную сеть → порт 56921 на роутере).
@@ -127,10 +144,12 @@ WireGuard server Flint 2 (туннель в локальную сеть → по
 
 ```sh
 # с ПК: 401 без токена = сервер живой
-curl -i http://<router>:56921/channels
+curl -i http://127.0.0.1:56921/channels     # на самом роутере
+curl -i https://chat.example.com/channels   # через Caddy (после шага 6 из tls.md)
 ```
 
-Клиент VoxaSquad: адрес сервера = IP роутера (или WG-туннель), вход как обычно.
+Клиент VoxaSquad: адрес сервера = `https://chat.example.com` (через Caddy) либо
+`http://<router>:56921` для локальной проверки без TLS.
 
 ### Предупреждение `bcp38 ... exit code -9` при firewall restart
 
