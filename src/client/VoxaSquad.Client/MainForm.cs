@@ -274,20 +274,22 @@ public sealed class MainForm : Form
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
-        btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        // единый размер и вертикальные отступы у всех трёх кнопок — строка ровная
+        var sqMargin = new Padding(2, 4, 2, 4);
+        btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤", Font = new Font("Segoe UI Emoji", 11f), TextAlign = ContentAlignment.MiddleCenter, Margin = sqMargin, BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnMicMute.Click += (_, _) => ToggleMicMute();
         toolTipMic.SetToolTip(btnMicMute, "Микрофон (Ctrl+Alt+M)");
-        btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊", Font = new Font("Segoe UI Emoji", 11f), TextAlign = ContentAlignment.MiddleCenter, Margin = sqMargin, BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnSpkMute.Click += (_, _) => ToggleSpeakerMute();
         toolTipSpk.SetToolTip(btnSpkMute, "Динамик (Ctrl+Alt+S)");
         // Шумодав — единственная бинарная ручка: дефолты модели RNNoise оптимальны
-        btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹", Font = new Font("Segoe UI Emoji", 12f), BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
+        btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹", Font = new Font("Segoe UI Emoji", 11f), TextAlign = ContentAlignment.MiddleCenter, Margin = sqMargin, BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
         toolTipNoise.SetToolTip(btnNoiseMute, "Шумодав RNNoise (Ctrl+Alt+N)");
         // выбор устройств: комбо микрофон/динамик; «(по умолчанию)» — пустой выбор
-        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(4, 2, 4, 2), DropDownWidth = 320, Enabled = false };
+        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 4, 2, 4), DropDownWidth = 320, Enabled = false };
         cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
-        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(4, 2, 4, 2), DropDownWidth = 320, Enabled = false };
+        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(2, 4, 2, 4), DropDownWidth = 320, Enabled = false };
         cboSpkDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: false);
         togglesRow.Controls.Add(btnMicMute, 0, 0);
         togglesRow.Controls.Add(cboMicDevice, 1, 0);
@@ -1137,7 +1139,8 @@ public sealed class MainForm : Form
         bool noiseOn = _audio?.NoiseSuppressionEnabled ?? _settings.NoiseSuppression;
         btnNoiseMute.Enabled = joined;
         btnNoiseMute.Text = noiseOn ? "🧹" : "🚫";
-        btnNoiseMute.BackColor = joined && noiseOn ? Color.FromArgb(40, 167, 69) : Color.FromArgb(120, 120, 120);
+        // выкл-состояние шумодава — тёмно-серый (контрастнее зелёного/красного соседей)
+        btnNoiseMute.BackColor = joined && noiseOn ? Color.FromArgb(40, 167, 69) : Color.FromArgb(85, 89, 94);
         toolTipNoise.SetToolTip(btnNoiseMute, noiseOn ? "Шумодав ВКЛ (Ctrl+Alt+N)" : "Шумодав ВЫКЛ (Ctrl+Alt+N)");
     }
 
