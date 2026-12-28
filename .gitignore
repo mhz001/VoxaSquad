@@ -21,3 +21,6 @@ proc.err
 .pi-lsp.json
 Screenshot*.png
 dist-lite/
+
+# runtime-generated JWT secret (per-install)
+server/.jwt_secret
