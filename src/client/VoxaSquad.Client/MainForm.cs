@@ -60,6 +60,8 @@ public sealed class MainForm : Form
     private bool _actorProtected = false;   // actor is the owner (protected root Admin)
     private int _ctxChannelId = 0;          // channel under right-click context menu
     private readonly List<(string Username, string Role, int Protected)> _userEntries = new();
+    // Индексы строк-заголовков групп в lstUsers (не кликабельны для контекстного меню)
+    private readonly HashSet<int> _userGroupRows = new();
     private Label lblStatusBar = null!;
 
     public MainForm()
@@ -173,9 +175,12 @@ public sealed class MainForm : Form
         statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         lblStatusBar = new Label { Dock = DockStyle.Fill, Text = "VoxaSquad", ForeColor = Color.FromArgb(200, 200, 200), Font = new Font("Segoe UI", 8f), Padding = new Padding(8, 6, 0, 0) };
         lblIdentityCompact = new Label { AutoSize = true, ForeColor = Color.FromArgb(230, 230, 230), Font = new Font("Segoe UI", 9f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 5, 6, 0), Visible = false };
-        // «Сервер ▾» — вернуть верхний блок (смена сервера/выход), когда он скрыт
-        btnTopToggle = new Button { Text = "Сервер ▾", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 1, 4, 1), Visible = false };
+        // «Сервер ▾» — вернуть верхний блок (смена сервера/выход), когда он скрыт.
+        // Фиксированная высота 20px + Anchor справа — кнопки не вылезают за 24px статусбара.
+        btnTopToggle = new Button { Text = "Сервер ▾", AutoSize = false, Height = 20, Width = 78, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 1, 4, 1), Anchor = AnchorStyles.Right, Visible = false };
         btnTopToggle.Click += (_, _) => SetTopBlockVisible(!_topBlockVisible);
+        btnLogoutCompact = new Button { Text = "Выйти", AutoSize = false, Height = 20, Width = 60, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(0, 1, 8, 1), Anchor = AnchorStyles.Right, Visible = false };
+        btnLogoutCompact.Click += (_, _) => DoLogout();
         statusBar.Controls.Add(lblStatusBar, 0, 0);
         statusBar.Controls.Add(lblIdentityCompact, 1, 0);
         statusBar.Controls.Add(btnTopToggle, 2, 0);
@@ -1201,28 +1206,61 @@ public sealed class MainForm : Form
         return list;
     }
 
-    /// <summary>Member view: participants of the current channel. Admin view: everyone online + their channel.</summary>
+    /// <summary>Member view: участники текущего канала, сгруппированные по ролям
+    /// (Admin / Member / Guest / вне канала). Admin view: все онлайн, сгруппированные
+    /// по каналам + «вне канала». Группа — заголовок-строка (не кликабельна),
+    /// юзеры под ней — короткие имена без дублирования роли в каждой строке.</summary>
     private void RenderUsers()
     {
         lstUsers.Items.Clear();
         _userEntries.Clear();
+        _userGroupRows.Clear();
+
+        void AddUser(string uname, string role, int prot, string suffix)
+        {
+            // суффикс (канал) показываем только когда он значим — в admin-виде
+            lstUsers.Items.Add(suffix.Length > 0 ? $"{uname} — {suffix}" : uname);
+            _userEntries.Add((uname, role, prot));
+            _userGroupRows.Add(lstUsers.Items.Count - 1);
+        }
+
         if (_role == "admin" && _allOnline != null)
         {
-            foreach (var (uname, role, prot, cid) in _allOnline)
+            // группировка по каналам: каждый канал — заголовок, юзеры под ним
+            var byChannel = _allOnline.GroupBy(u => u.ChannelId)
+                .OrderBy(g => g.Key == 0 ? int.MaxValue : g.Key);
+            foreach (var grp in byChannel)
             {
-                lstUsers.Items.Add(cid == 0 ? $"{uname} ({role}) — вне канала" : $"{uname} ({role}) — {ChannelName(cid)}");
-                _userEntries.Add((uname, role, prot));
+                string header = grp.Key == 0 ? "Вне канала" : ChannelName(grp.Key);
+                lstUsers.Items.Add($"▾ {header} ({grp.Count()})");
+                _userGroupRows.Add(lstUsers.Items.Count - 1);
+                foreach (var (uname, role, prot, cid) in grp)
+                    AddUser(uname, role, prot, "");
             }
         }
         else if (_currentChannelId > 0 && _channelUsers.TryGetValue(_currentChannelId, out var us))
         {
-            foreach (var (uname, role, prot) in us)
+            // группировка по ролям: Admin сверху, потом Member, Guest
+            var order = new[] { "admin", "member", "guest" };
+            foreach (var role in order)
             {
-                lstUsers.Items.Add($"{uname} ({role})");
-                _userEntries.Add((uname, role, prot));
+                var grp = us.Where(u => u.Role == role).ToList();
+                if (grp.Count == 0) continue;
+                lstUsers.Items.Add($"▾ {RoleLabel(role)} ({grp.Count})");
+                _userGroupRows.Add(lstUsers.Items.Count - 1);
+                foreach (var (uname, r, prot) in grp)
+                    AddUser(uname, r, prot, "");
             }
         }
     }
+
+    private static string RoleLabel(string role) => role switch
+    {
+        "admin" => "Админы",
+        "member" => "Участники",
+        "guest" => "Гости",
+        _ => role,
+    };
 
     // ---- context menus: channels (rename/delete) and users (promote/demote) ----
 
@@ -1310,6 +1348,8 @@ public sealed class MainForm : Form
     {
         if (e.Button != MouseButtons.Right) return;
         int idx = lstUsers.IndexFromPoint(e.Location);
+        // строки-заголовки групп пропускаем: ищем ближайшего юзера ниже
+        while (idx >= 0 && _userGroupRows.Contains(idx)) idx++;
         if (idx < 0 || idx >= _userEntries.Count) return;
         var target = _userEntries[idx];
 
