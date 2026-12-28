@@ -37,6 +37,8 @@ public sealed class MainForm : Form
     private Button btnMicMute = null!;
     private Button btnSpkMute = null!;
     private Button btnNoiseMute = null!;
+    private ComboBox cboMicDevice = null!;
+    private ComboBox cboSpkDevice = null!;
     private bool _autoConnectStarted = false;
     private bool _authBusy = false;
     private bool _suppressJoin = false;
@@ -244,14 +246,16 @@ public sealed class MainForm : Form
         voiceRow.Controls.Add(lblVoiceState, 1, 0);
         voiceRow.Controls.Add(pbrMic, 2, 0);
 
-        // row 3: mute toggles (mic / speaker), enabled only while in voice channel
+        // row 3: mute toggles + выбор устройств (комбо), enabled only while in voice channel
         var togglesRow = new TableLayoutPanel {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0), Padding = new Padding(8, 2, 8, 4), BackColor = Color.FromArgb(33, 37, 41),
         };
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190f));
-        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        togglesRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130f));
         btnMicMute = new Button { Dock = DockStyle.Fill, Text = "🎤 Микрофон вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnMicMute.Click += (_, _) => ToggleMicMute();
         btnSpkMute = new Button { Dock = DockStyle.Fill, Text = "🔊 Динамик вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
@@ -260,9 +264,16 @@ public sealed class MainForm : Form
         // процентного wet/dry mix в UI нет (осознанно убран как бессмысленный)
         btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹 Шумодав вкл", BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
+        // выбор устройств: комбо микрофон/динамик; «(по умолчанию)» — пустой выбор
+        cboMicDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(6, 2, 6, 2), Enabled = false };
+        cboMicDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: true);
+        cboSpkDevice = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Margin = new Padding(6, 2, 6, 2), Enabled = false };
+        cboSpkDevice.SelectedIndexChanged += (_, _) => OnDeviceComboChanged(mic: false);
         togglesRow.Controls.Add(btnMicMute, 0, 0);
-        togglesRow.Controls.Add(btnSpkMute, 1, 0);
-        togglesRow.Controls.Add(btnNoiseMute, 2, 0);
+        togglesRow.Controls.Add(cboMicDevice, 1, 0);
+        togglesRow.Controls.Add(btnSpkMute, 2, 0);
+        togglesRow.Controls.Add(cboSpkDevice, 3, 0);
+        togglesRow.Controls.Add(btnNoiseMute, 4, 0);
 
         bottom.Controls.Add(sendRow, 0, 0);
         bottom.Controls.Add(voiceRow, 0, 1);
@@ -306,6 +317,7 @@ public sealed class MainForm : Form
     {
         _settings = Settings.Load();
         PopulateServerCombo();
+        PopulateDeviceCombos();
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
         // Авто-сессия стартует в OnHandleCreated: в конструкторе ещё нет UI-контекста,
@@ -876,7 +888,7 @@ public sealed class MainForm : Form
             audio = new AudioPipeline(_ws);
             audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
             audio.OnLevel += OnMicLevel;
-            audio.Start();
+            audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
             _audio = audio;
             _voiceJoined = true;
             btnVoice.Text = "🎤 Покинуть голос";
@@ -937,6 +949,83 @@ public sealed class MainForm : Form
 
     /// <summary>VU-индикатор: показывает, идёт ли речь с микрофона (троттлинг ~16 к/с).</summary>
     /// <summary>Mute buttons reflect pipeline state; enabled only while voice is joined.</summary>
+    /// <summary>Заполняет комбо устройств: «(по умолчанию)» + активные WASAPI-устройства.
+    /// Текущий выбор из settings подсвечивается; если устройства нет в списке — фоллбэк на дефолт.</summary>
+    private void PopulateDeviceCombos()
+    {
+        FillDeviceCombo(cboMicDevice, AudioPipeline.EnumerateCaptureDevices(), _settings.MicDeviceId, DefaultDeviceId(NAudio.CoreAudioApi.DataFlow.Capture));
+        FillDeviceCombo(cboSpkDevice, AudioPipeline.EnumerateRenderDevices(), _settings.SpkDeviceId, DefaultDeviceId(NAudio.CoreAudioApi.DataFlow.Render));
+    }
+
+    private static string? DefaultDeviceId(NAudio.CoreAudioApi.DataFlow flow)
+    {
+        try
+        {
+            using var e = new NAudio.CoreAudioApi.MMDeviceEnumerator();
+            return e.GetDefaultAudioEndpoint(flow, NAudio.CoreAudioApi.Role.Multimedia).ID;
+        }
+        catch { return null; }
+    }
+
+    private void FillDeviceCombo(ComboBox combo, List<(string Id, string Name)> devices, string savedId, string? defaultId)
+    {
+        combo.Items.Clear();
+        combo.Items.Add("(по умолчанию)");
+        foreach (var (id, name) in devices)
+            combo.Items.Add(name == defaultId ? $"{name} — по умолчанию" : name);
+        // сохранённый ID ищем по позиции: список идёт в том же порядке, что и devices
+        int idx = 0;
+        if (!string.IsNullOrWhiteSpace(savedId))
+        {
+            for (int i = 0; i < devices.Count; i++)
+                if (devices[i].Id == savedId) { idx = i + 1; break; }
+        }
+        combo.SelectedIndex = Math.Min(idx, combo.Items.Count - 1);
+    }
+
+    /// <summary>Смена устройства в комбо: сохраняем ID и, если голос активен, пересоздаём пайплайн.</summary>
+    private void OnDeviceComboChanged(bool mic)
+    {
+        var combo = mic ? cboMicDevice : cboSpkDevice;
+        int sel = combo.SelectedIndex;
+        string id = "";
+        if (sel > 0)
+        {
+            // позиция sel-1 в списке устройств соответствует ID
+            var devices = mic ? AudioPipeline.EnumerateCaptureDevices() : AudioPipeline.EnumerateRenderDevices();
+            if (sel - 1 < devices.Count) id = devices[sel - 1].Id;
+        }
+        if (mic) _settings.MicDeviceId = id; else _settings.SpkDeviceId = id;
+        _settings.Save();
+
+        if (!_voiceJoined || _audio == null) return;
+        // живой голос: перезапуск с новым устройством
+        var old = _audio;
+        _audio = null;
+        try { old.OnLevel -= OnMicLevel; old.Dispose(); } catch { }
+        _voiceJoined = false;
+        pbrMic.Value = 0;
+        btnVoice.Text = "🎤 Присоединиться к голосу";
+        RefreshMuteButtons();
+        try
+        {
+            var audio = new AudioPipeline(_ws);
+            audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
+            audio.OnLevel += OnMicLevel;
+            audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
+            _audio = audio;
+            _voiceJoined = true;
+            btnVoice.Text = "🎤 Покинуть голос";
+            RefreshMuteButtons();
+            lblVoiceState.Text = $"Голос: 🔊 в канале «{_currentChannelName}» — устройство обновлено";
+            SetStatusBar(mic ? "Микрофон переключён" : "Динамик переключён");
+        }
+        catch (Exception ex)
+        {
+            ShowVoiceError($"Не удалось переключить устройство: {ex.Message}");
+        }
+    }
+
     private void RefreshMuteButtons()
     {
         bool joined = _voiceJoined && _audio != null;

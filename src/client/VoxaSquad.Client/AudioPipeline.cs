@@ -20,6 +20,23 @@ public sealed class AudioPipeline : IDisposable
     private readonly WsClient _ws;
     private readonly Rnnoise _rnnoise = new();
 
+    /// <summary>Фактические ID устройств после Start (для статусбара/комбо).</summary>
+    public string? ActualMicDeviceId { get; private set; }
+    public string? ActualSpkDeviceId { get; private set; }
+
+    private static MMDevice? ResolveDevice(DataFlow flow, string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var dev = enumerator.GetDevice(id);
+            // устройство должно быть активно, иначе WASAPI бросит при старте
+            return dev.State == DeviceState.Active ? dev : null;
+        }
+        catch { return null; }
+    }
+
     private volatile bool _noiseSuppressionEnabled = true;
     /// <summary>Шумодав вкл/выкл (полный bypass RNNoise).</summary>
     public bool NoiseSuppressionEnabled
@@ -81,13 +98,54 @@ public sealed class AudioPipeline : IDisposable
         _ws = ws;
     }
 
-    public void Start()
+    /// <summary>Перечисляет WASAPI-устройства для комбобоксов выбора.</summary>
+    public static List<(string Id, string Name)> EnumerateCaptureDevices()
+        => Enumerate(DataFlow.Capture);
+    public static List<(string Id, string Name)> EnumerateRenderDevices()
+        => Enumerate(DataFlow.Render);
+
+    private static List<(string Id, string Name)> Enumerate(DataFlow flow)
+    {
+        var list = new List<(string, string)>();
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var dev in enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active))
+            {
+                string name;
+                try { name = dev.FriendlyName; } catch { name = dev.ID; }
+                list.Add((dev.ID, name));
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    /// <summary>Активное устройство по умолчанию (для подписи «(по умолчанию)» в комбо).</summary>
+    public static string? DefaultDeviceId(DataFlow flow)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            return enumerator.GetDefaultAudioEndpoint(flow, Role.Multimedia).ID;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Запуск с выбранными устройствами. deviceId == null/пусто → системное по умолчанию.
+    /// Возвращает фактический ID (для статуса), бросает если устройство недоступно.</summary>
+    public void Start(string? micDeviceId = null, string? spkDeviceId = null)
     {
         if (_capture != null) return;
 
+        MMDevice? micDev = ResolveDevice(DataFlow.Capture, micDeviceId);
+        MMDevice? spkDev = ResolveDevice(DataFlow.Render, spkDeviceId);
+        ActualMicDeviceId = micDev?.ID ?? DefaultDeviceId(DataFlow.Capture);
+        ActualSpkDeviceId = spkDev?.ID ?? DefaultDeviceId(DataFlow.Render);
+
         try
         {
-            _capture = new WasapiCapture();
+            _capture = micDev != null ? new WasapiCapture(micDev) : new WasapiCapture();
             _captureBuffer = new BufferedWaveProvider(_capture.WaveFormat)
             {
                 DiscardOnBufferOverflow = true,
@@ -119,7 +177,9 @@ public sealed class AudioPipeline : IDisposable
                 DiscardOnBufferOverflow = true,
                 ReadFully = false,
             };
-            _output = new WasapiOut(AudioClientShareMode.Shared, 2);
+            _output = spkDev != null
+                ? new WasapiOut(spkDev, AudioClientShareMode.Shared, false, 2)
+                : new WasapiOut(AudioClientShareMode.Shared, 2);
             IWaveProvider outputProvider = _outBuffer;
             int outRate = _output.OutputWaveFormat.SampleRate;
             if (outRate != SampleRate)
