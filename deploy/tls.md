@@ -172,6 +172,17 @@ caddy version
 
 `/usr/bin/caddy` на overlay — переживает перезагрузки.
 
+### 2b. Rate limit Let's Encrypt (важно, проверено живьём на Flint 2)
+LE лимит: **50 сертификатов на зарегистрированный домен за 168ч**. Если квоту выжгли
+другие поддомены `crabdance.com` — Caddy получит `HTTP 429 rateLimited` и будет ретраить
+каждые 1–2 мин до сброса скользящего окна (часы). Сертификат появится **автоматически**;
+проверка: `logread | grep caddy | grep -i obtained`. До этого `https://` не работает —
+клиент ходит по `http://<домен>:56921` (предупреждение в статусбаре).
+
+Запасной CA ZeroSSL (`acme_ca https://acme.zerossl.com/v2/DV90` в глобальном блоке
+Caddyfile) без EAB-ключей из дашборда падает на account pre-registration
+(`invalid character 'A'`) — ZeroSSL теперь требует внешнюю авторизацию. Проще ждать сброса LE.
+
 ### 3. Конфиг
 
 `/etc/caddy/Caddyfile`:
