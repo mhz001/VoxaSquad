@@ -67,6 +67,15 @@ public sealed class AudioPipeline : IDisposable
     private float _compThrLin = 0.0631f;     // -24 dBFS
     private float _compRatio = 3.0f;
     private float _makeupLin = 1.585f;       // +4 dB
+    // Де-ессер: полосовой детектор 5–8 кГц, дакат только верхних частот пропорционально превышению
+    private bool _deessOn = false;
+    private const float DeessThrLin = 0.0316f;  // -30 dBFS
+    private const float DeessMaxDuck = 0.7f;
+    private readonly float[] _bpState = new float[4];
+    private readonly float[] _hp4State = new float[4];
+    private float _bp0, _bp1, _bp2, _bpa1, _bpa2;
+    private float _hp40, _hp41, _hp42, _hp4a1, _hp4a2;
+    private float _deessEnv = 0f;
 
     /// <summary>Пресеты под тип микрофона: динамический (низкий выход, проксимити-бас,
     /// меньше комнатного шума) vs конденсаторный (высокая чувствительность, ловит комнату/хисс).
@@ -79,6 +88,14 @@ public sealed class AudioPipeline : IDisposable
                 _hpHz = 140f; _lsDb = -2f; _hsDb = 4f;
                 _gateOpenLin = 0.00794f; _gateCloseLin = 0.00316f; // -42/-50 dBFS
                 _compThrLin = 0.0398f; _compRatio = 3.5f; _makeupLin = 1.995f; // -28 dB, +6 dB
+                _deessOn = true; // динамик блисткий на «с» — приглушаем 5–8 кГц
+                break;
+            case "radio":
+                // агрессивная «радио-подача»: сильный комп + присутствие + де-ессер
+                _hpHz = 120f; _lsDb = -3f; _hsDb = 5f;
+                _gateOpenLin = 0.01f; _gateCloseLin = 0.00398f; // -40/-48 dBFS
+                _compThrLin = 0.0316f; _compRatio = 6f; _makeupLin = 2.512f; // -30 dB, +8 dB
+                _deessOn = true;
                 break;
             case "condenser":
                 _hpHz = 80f; _lsDb = -4f; _hsDb = 2f;
@@ -89,6 +106,7 @@ public sealed class AudioPipeline : IDisposable
                 _hpHz = 100f; _lsDb = -3f; _hsDb = 3f;
                 _gateOpenLin = 0.00562f; _gateCloseLin = 0.00251f;
                 _compThrLin = 0.0631f; _compRatio = 3f; _makeupLin = 1.585f;
+                _deessOn = false;
                 break;
         }
         InitChainCoeffs();
@@ -100,6 +118,35 @@ public sealed class AudioPipeline : IDisposable
         BiquadHP(_hpHz, 0.707, 0);
         Shelf(300, _lsDb, 0.707, 1);
         Shelf(3000, _hsDb, 0.707, 2);
+        // де-ессер: BP 6500 Гц Q=1.0 + HP 4 кГц для дакатинга верхних частот
+        BiquadBP(6500, 1.0, _bpState);
+        BiquadHP4(_hp4State);
+    }
+
+    private void BiquadBP(double f0, double q, float[] st)
+    {
+        double w = 2 * Math.PI * f0 / SampleRate;
+        double cw = Math.Cos(w), sw = Math.Sin(w);
+        double alpha = sw / (2 * q);
+        double a0 = 1 + alpha;
+        _bp0 = (float)(sw / 2 / a0);
+        _bp1 = 0f;
+        _bp2 = (float)(-sw / 2 / a0);
+        _bpa1 = (float)(-2 * cw / a0);
+        _bpa2 = (float)((1 - alpha) / a0);
+    }
+
+    private void BiquadHP4(float[] st)
+    {
+        double w = 2 * Math.PI * 4000 / SampleRate;
+        double cw = Math.Cos(w), sw = Math.Sin(w);
+        double alpha = sw / (2 * 0.707);
+        double a0 = 1 + alpha;
+        _hp40 = (float)((1 + cw) / 2 / a0);
+        _hp41 = (float)(-(1 + cw) / a0);
+        _hp42 = (float)((1 + cw) / 2 / a0);
+        _hp4a1 = (float)(-2 * cw / a0);
+        _hp4a2 = (float)((1 - alpha) / a0);
     }
 
     private void BiquadHP(double f0, double q, int idx)
@@ -189,7 +236,29 @@ public sealed class AudioPipeline : IDisposable
                 gLin = (float)(Math.Pow(10, -grDb / 20) * _makeupLin);
             }
             _compGain += (gLin - _compGain) * (1 - csm);
-            float outS = x * _compGain;
+            float outF = x * _compGain;
+            // де-ессер: детектор по BP 5–8к, дакат только HP4-составляющей пропорционально превышению порога
+            if (_deessOn)
+            {
+                float b = _bp0 * outF + _bpState[2];
+                _bpState[3] = _bp1 * outF + _bpState[1] - _bpa1 * b;
+                _bpState[1] = _bp2 * outF - _bpa2 * b;
+                _bpState[0] = outF; _bpState[2] = b;
+                float ab = Math.Abs(b);
+                // быстрый attack ~3мс, release ~150мс
+                const float da = 0.9846f, dr = 0.99933f;
+                _deessEnv = ab > _deessEnv ? ab : _deessEnv * dr + ab * (1 - dr);
+                if (_deessEnv > DeessThrLin)
+                {
+                    float duck = Math.Min(DeessMaxDuck, 1f - DeessThrLin / _deessEnv);
+                    float h4 = _hp40 * outF + _hp4State[2];
+                    _hp4State[3] = _hp41 * outF + _hp4State[1] - _hp4a1 * h4;
+                    _hp4State[1] = _hp42 * outF - _hp4a2 * h4;
+                    _hp4State[0] = outF; _hp4State[2] = h4;
+                    outF -= h4 * duck;
+                }
+            }
+            float outS = outF;
             int clamped = outS > 1f ? short.MaxValue : (outS < -1f ? short.MinValue : (int)(outS * 32767f));
             _chainShort[i] = (short)clamped;
         }

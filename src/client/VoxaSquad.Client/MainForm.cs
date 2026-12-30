@@ -288,9 +288,11 @@ public sealed class MainForm : Form
         toolTipNoise.SetToolTip(btnNoiseMute, "Шумодав RNNoise (Ctrl+Alt+N)");
         // пресет микрофона — компактный комбо в пустой колонке-заполнителе (интерфейс не усложняем)
         cboPreset = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Width = 150, Anchor = AnchorStyles.Right, Margin = new Padding(0, 4, 8, 4) };
+        cboPreset.Items.Add("— цепочка выкл —");
         cboPreset.Items.Add("Динамический");
         cboPreset.Items.Add("Конденсаторный");
         cboPreset.Items.Add("Нейтральный");
+        cboPreset.Items.Add("Радио");
         cboPreset.SelectedIndexChanged += (_, _) => OnPresetChanged();
         togglesRow.Controls.Add(btnMicMute, 0, 0);
         togglesRow.Controls.Add(btnSpkMute, 1, 0);
@@ -363,11 +365,12 @@ public sealed class MainForm : Form
         _settings = Settings.Load();
         PopulateServerCombo();
         PopulateDeviceCombos();
-        cboPreset.SelectedIndex = _settings.MicPreset switch
+        cboPreset.SelectedIndex = !_settings.VoiceChain ? 0 : _settings.MicPreset switch
         {
-            "dynamic" => 0,
-            "condenser" => 1,
-            _ => 2,
+            "dynamic" => 1,
+            "condenser" => 2,
+            "radio" => 4,
+            _ => 3,
         };
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
@@ -1108,17 +1111,21 @@ public sealed class MainForm : Form
     /// <summary>Смена пресета: сохраняем и, если голос активен, применяем живьём.</summary>
     private void OnPresetChanged()
     {
+        // индекс 0 = «цепочка выкл» (единый комбо вместо отдельной кнопки — интерфейс не усложняем)
+        _settings.VoiceChain = cboPreset.SelectedIndex != 0;
         _settings.MicPreset = cboPreset.SelectedIndex switch
         {
-            0 => "dynamic",
-            1 => "condenser",
+            1 => "dynamic",
+            2 => "condenser",
+            4 => "radio",
             _ => "neutral",
         };
         _settings.Save();
         if (_audio != null)
         {
-            _audio.ApplyPreset(_settings.MicPreset);
-            SetStatusBar($"Пресет микрофона: {_settings.MicPreset}");
+            _audio.VoiceChainEnabled = _settings.VoiceChain;
+            if (_settings.VoiceChain) _audio.ApplyPreset(_settings.MicPreset);
+            SetStatusBar(_settings.VoiceChain ? $"Пресет микрофона: {_settings.MicPreset}" : "Голосовая цепочка выключена");
         }
     }
 
