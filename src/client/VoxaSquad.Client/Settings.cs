@@ -8,7 +8,9 @@ namespace VoxaSquad.Client;
 
 public class Settings
 {
-    public string ServerAddress { get; set; } = "http://31.130.39.63:56921";
+    // DDNS-хост роутера (mhz.crabdance.com → WAN IP); в LAN тоже работает через NAT loopback.
+    // Проверено живьём: DNS резолвится, TCP 56921 открыт, логин проходит.
+    public string ServerAddress { get; set; } = "http://mhz.crabdance.com:56921";
 
     /// <summary>История адресов серверов (последний использованный — первый в списке).
     /// Выбирается комбобоксом в шапке; по умолчанию — ServerAddress.</summary>
