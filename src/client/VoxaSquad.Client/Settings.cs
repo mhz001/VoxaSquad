@@ -36,6 +36,10 @@ public class Settings
     /// <summary>Шумодав (RNNoise): вкл/выкл. Дефолты модели оптимальны — процентного mix нет.</summary>
     public bool NoiseSuppression { get; set; } = true;
 
+    /// <summary>Нативная голосовая цепочка (HP+гейт+компрессор+EQ после RNNoise). Вкл по умолчанию.
+    /// Параметры зашиты в AudioPipeline под голос; переключатель — для экспериментов.</summary>
+    public bool VoiceChain { get; set; } = true;
+
     /// <summary>Выбранные устройства WASAPI (MMDevice ID). Пусто = системное по умолчанию.
     /// Если устройство пропало — клиент фоллбечит на дефолт и пишет в статусбар.</summary>
     public string MicDeviceId { get; set; } = "";

@@ -971,6 +971,7 @@ public sealed class MainForm : Form
         {
             audio = new AudioPipeline(_ws);
             audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
+            audio.VoiceChainEnabled = _settings.VoiceChain;
             audio.OnLevel += OnMicLevel;
             audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
             _audio = audio;
@@ -1116,6 +1117,7 @@ public sealed class MainForm : Form
         {
             var audio = new AudioPipeline(_ws);
             audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
+            audio.VoiceChainEnabled = _settings.VoiceChain;
             audio.OnLevel += OnMicLevel;
             audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
             _audio = audio;

@@ -44,6 +44,130 @@ public sealed class AudioPipeline : IDisposable
         get => _noiseSuppressionEnabled;
         set => _noiseSuppressionEnabled = value;
     }
+
+    /// <summary>Нативная голосовая цепочка после RNNoise: HP ~100 Гц → lowshelf -3дБ@300 →
+    /// highshelf +3дБ@3к → мягкий гейт с гистерезисом → даун-компрессор 3:1 + makeup.
+    /// Per-sample biquads (нулевая блочная задержка), огибающие сглажены — без кликов.</summary>
+    public bool VoiceChainEnabled { get; set; } = true;
+
+    // RBJ-коэффициенты биквадов (48k mono), нормированы на a0
+    private readonly float[] _b0 = new float[3];
+    private readonly float[] _b1 = new float[3];
+    private readonly float[] _b2 = new float[3];
+    private readonly float[] _a1 = new float[3];
+    private readonly float[] _a2 = new float[3];
+    // x1,x2,y1,y2 на каждый биквад
+    private readonly float[][] _biqState = { new float[4], new float[4], new float[4] };
+    private float _gateEnv = 0f, _gateGain = 0f, _compEnv = 0f, _compGain = 1f;
+    private const float GateOpenLin = 0.00562f;   // -45 dBFS
+    private const float GateCloseLin = 0.00251f;  // -52 dBFS (гистерезис)
+    private const float CompThrLin = 0.0631f;     // -24 dBFS
+    private const float CompRatio = 3.0f;
+    private const float MakeupLin = 1.585f;       // +4 dB
+    private readonly short[] _chainShort = new short[FrameSamples];
+
+    private void InitChainCoeffs()
+    {
+        // HP Butterworth Q=0.707 @100 Гц
+        BiquadHP(100, 0.707, 0);
+        // Low shelf -3 дБ @300 Гц (убрать «коробочность»)
+        Shelf(300, -3, 0.707, 1);
+        // High shelf +3 дБ @3 кГц (присутствие)
+        Shelf(3000, 3, 0.707, 2);
+    }
+
+    private void BiquadHP(double f0, double q, int idx)
+    {
+        double w = 2 * Math.PI * f0 / SampleRate;
+        double cw = Math.Cos(w), sw = Math.Sin(w);
+        double alpha = sw / (2 * q);
+        double a0 = 1 + alpha;
+        _b0[idx] = (float)((1 + cw) / 2 / a0);
+        _b1[idx] = (float)(-(1 + cw) / a0);
+        _b2[idx] = (float)((1 + cw) / 2 / a0);
+        _a1[idx] = (float)(-2 * cw / a0);
+        _a2[idx] = (float)((1 - alpha) / a0);
+    }
+
+    private void Shelf(double f0, double gainDb, double q, int idx)
+    {
+        double w = 2 * Math.PI * f0 / SampleRate;
+        double cw = Math.Cos(w), sw = Math.Sin(w);
+        double A = Math.Pow(10, gainDb / 20);
+        double alpha = sw / (2 * q);
+        double sq = 2 * Math.Sqrt(A) * alpha;
+        bool high = gainDb > 0;
+        double b0, b1, b2, a0, a1, a2;
+        if (high)
+        {
+            b0 = A * ((A + 1) + (A - 1) * cw + sq);
+            b1 = -2 * ((A - 1) + (A + 1) * cw);
+            b2 = A * ((A + 1) + (A - 1) * cw - sq);
+            a0 = (A + 1) - (A - 1) * cw + sq;
+            a1 = 2 * ((A - 1) - (A + 1) * cw);
+            a2 = (A + 1) - (A - 1) * cw - sq;
+        }
+        else
+        {
+            b0 = A * ((A + 1) - (A - 1) * cw + sq);
+            b1 = 2 * A * ((A - 1) - (A + 1) * cw);
+            b2 = A * ((A + 1) - (A - 1) * cw - sq);
+            a0 = (A + 1) + (A - 1) * cw + sq;
+            a1 = -2 * ((A - 1) + (A + 1) * cw);
+            a2 = (A + 1) + (A - 1) * cw - sq;
+        }
+        _b0[idx] = (float)(b0 / a0);
+        _b1[idx] = (float)(b1 / a0);
+        _b2[idx] = (float)(b2 / a0);
+        _a1[idx] = (float)(a1 / a0);
+        _a2[idx] = (float)(a2 / a0);
+    }
+
+    /// <summary>Пересылает короткий сегмент через цепочку в _chainShort[0..n).</summary>
+    private void ProcessChain(short[] src, int off, int n)
+    {
+        if (!VoiceChainEnabled)
+        {
+            Array.Copy(src, off, _chainShort, 0, n);
+            return;
+        }
+        // огибающие по сэмпл-коэффициентам 48k: release ~300мс, гейт/компр ~30мс
+        const float rel = 0.99993f, gsm = 0.9993f, csm = 0.9995f;
+        for (int i = 0; i < n; i++)
+        {
+            float x = src[off + i] / 32768f;
+            // три биквада подряд (DF-II transposed)
+            for (int s = 0; s < 3; s++)
+            {
+                var st = _biqState[s];
+                float y = _b0[s] * x + st[2];
+                st[3] = _b1[s] * x + st[1] - _a1[s] * y;
+                st[1] = _b2[s] * x - _a2[s] * y;
+                st[0] = x; st[2] = y;
+                x = y;
+            }
+            // гейт: огибающая |x|, гистерезис open/close, плавный переход к целевому gain
+            float ax = Math.Abs(x);
+            _gateEnv = ax > _gateEnv ? ax : _gateEnv * rel + ax * (1 - rel);
+            float target = _gateEnv > GateOpenLin ? 1f : (_gateEnv < GateCloseLin ? 0f : _gateGain);
+            _gateGain += (target - _gateGain) * (1 - gsm);
+            x *= _gateGain;
+            // компрессор: детектор-огибающая, мягкий порог выше CompThr, makeup
+            float cx = Math.Abs(x);
+            _compEnv = cx > _compEnv ? cx : _compEnv * rel + cx * (1 - rel);
+            float gLin = 1f;
+            if (_compEnv > CompThrLin)
+            {
+                double dbOver = 20 * Math.Log10(_compEnv / CompThrLin);
+                double grDb = dbOver * (1 - 1 / CompRatio);
+                gLin = (float)(Math.Pow(10, -grDb / 20) * MakeupLin);
+            }
+            _compGain += (gLin - _compGain) * (1 - csm);
+            float outS = x * _compGain;
+            int clamped = outS > 1f ? short.MaxValue : (outS < -1f ? short.MinValue : (int)(outS * 32767f));
+            _chainShort[i] = (short)clamped;
+        }
+    }
     private const int MaxBytesInFrame = 4000;
 
     private WasapiCapture? _capture;
@@ -96,6 +220,7 @@ public sealed class AudioPipeline : IDisposable
     public AudioPipeline(WsClient ws)
     {
         _ws = ws;
+        InitChainCoeffs();
     }
 
     /// <summary>Перечисляет WASAPI-устройства для комбобоксов выбора.</summary>
@@ -260,13 +385,15 @@ public sealed class AudioPipeline : IDisposable
                     {
                         _nrInCount = 0;
                         _rnnoise.Process(_nrIn, 0, RnnoiseFrame, _nrOut, 0);
-                        AppendSamples(_nrOut, 0, RnnoiseFrame);
+                        ProcessChain(_nrOut, 0, RnnoiseFrame);
+                        AppendSamples(_chainShort, 0, RnnoiseFrame);
                     }
                 }
             }
             else
             {
-                AppendSamples(samples, 0, count);
+                ProcessChain(samples, 0, count);
+                AppendSamples(_chainShort, 0, count);
             }
         }
     }
