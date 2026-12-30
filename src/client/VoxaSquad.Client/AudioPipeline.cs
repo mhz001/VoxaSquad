@@ -87,25 +87,25 @@ public sealed class AudioPipeline : IDisposable
             case "dynamic":
                 _hpHz = 140f; _lsDb = -2f; _hsDb = 4f;
                 _gateOpenLin = 0.00794f; _gateCloseLin = 0.00316f; // -42/-50 dBFS
-                _compThrLin = 0.0398f; _compRatio = 3.5f; _makeupLin = 1.995f; // -28 dB, +6 dB
+                _compThrLin = 0.0398f; _compRatio = 3.5f; _makeupLin = 1.413f; // -28 dB, +3 dB
                 _deessOn = true; // динамик блисткий на «с» — приглушаем 5–8 кГц
                 break;
             case "radio":
                 // агрессивная «радио-подача»: сильный комп + присутствие + де-ессер
                 _hpHz = 120f; _lsDb = -3f; _hsDb = 5f;
                 _gateOpenLin = 0.01f; _gateCloseLin = 0.00398f; // -40/-48 dBFS
-                _compThrLin = 0.0316f; _compRatio = 6f; _makeupLin = 2.512f; // -30 dB, +8 dB
+                _compThrLin = 0.0316f; _compRatio = 6f; _makeupLin = 1.585f; // -30 dB, +4 dB
                 _deessOn = true;
                 break;
             case "condenser":
                 _hpHz = 80f; _lsDb = -4f; _hsDb = 2f;
                 _gateOpenLin = 0.01259f; _gateCloseLin = 0.00501f; // -38/-46 dBFS (жёстче гейт против хисса)
-                _compThrLin = 0.1f; _compRatio = 4f; _makeupLin = 1.259f; // -20 dB, +2 dB
+                _compThrLin = 0.1f; _compRatio = 4f; _makeupLin = 1.0f; // -20 dB, без makeup
                 break;
             default: // neutral
                 _hpHz = 100f; _lsDb = -3f; _hsDb = 3f;
                 _gateOpenLin = 0.00562f; _gateCloseLin = 0.00251f;
-                _compThrLin = 0.0631f; _compRatio = 3f; _makeupLin = 1.585f;
+                _compThrLin = 0.0631f; _compRatio = 3f; _makeupLin = 1.259f; // -24 dB, +2 dB
                 _deessOn = false;
                 break;
         }
@@ -228,13 +228,14 @@ public sealed class AudioPipeline : IDisposable
             // компрессор: детектор-огибающая, мягкий порог выше CompThr, makeup
             float cx = Math.Abs(x);
             _compEnv = cx > _compEnv ? cx : _compEnv * rel + cx * (1 - rel);
-            float gLin = 1f;
+            // makeup применяется постоянно (не только выше порога) — нет скачка уровня на пересечении порога
+            double grDb = 0;
             if (_compEnv > _compThrLin)
             {
                 double dbOver = 20 * Math.Log10(_compEnv / _compThrLin);
-                double grDb = dbOver * (1 - 1 / _compRatio);
-                gLin = (float)(Math.Pow(10, -grDb / 20) * _makeupLin);
+                grDb = dbOver * (1 - 1 / _compRatio);
             }
+            float gLin = (float)(Math.Pow(10, -grDb / 20) * _makeupLin);
             _compGain += (gLin - _compGain) * (1 - csm);
             float outF = x * _compGain;
             // де-ессер: детектор по BP 5–8к, дакат только HP4-составляющей пропорционально превышению порога
@@ -245,8 +246,8 @@ public sealed class AudioPipeline : IDisposable
                 _bpState[1] = _bp2 * outF - _bpa2 * b;
                 _bpState[0] = outF; _bpState[2] = b;
                 float ab = Math.Abs(b);
-                // быстрый attack ~3мс, release ~150мс
-                const float da = 0.9846f, dr = 0.99933f;
+                // мгновенный attack, release ~150мс
+                const float dr = 0.99933f;
                 _deessEnv = ab > _deessEnv ? ab : _deessEnv * dr + ab * (1 - dr);
                 if (_deessEnv > DeessThrLin)
                 {
@@ -504,7 +505,11 @@ public sealed class AudioPipeline : IDisposable
             sumSq += v * v;
         }
         float rms = (float)Math.Sqrt(sumSq / count) / short.MaxValue;
-        OnLevel?.Invoke(Math.Min(1f, rms * 8f));
+        // логарифмическая шкала VU: -55 dBFS → 0, 0 dBFS → 1; тишина прибивается к нулю.
+        // Линейный rms*8 раньше прибивал шкалу к 100% на любом пресете из-за makeup/EQ.
+        double db = 20 * Math.Log10(Math.Max(rms, 1e-6));
+        float level = db < -55f ? 0f : (float)Math.Min(1.0, (db + 55) / 55);
+        OnLevel?.Invoke(level);
 
         int pos = offset;
         int end = offset + count;
