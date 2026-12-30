@@ -10,7 +10,7 @@ public class Settings
 {
     // DDNS-хост роутера (mhz.crabdance.com → WAN IP); в LAN тоже работает через NAT loopback.
     // Проверено живьём: DNS резолвится, TCP 56921 открыт, логин проходит.
-    public string ServerAddress { get; set; } = "http://mhz.crabdance.com:56921";
+    public string ServerAddress { get; set; } = "https://mhz.crabdance.com";
 
     /// <summary>История адресов серверов (последний использованный — первый в списке).
     /// Выбирается комбобоксом в шапке; по умолчанию — ServerAddress.</summary>
