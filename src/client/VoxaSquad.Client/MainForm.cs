@@ -40,6 +40,7 @@ public sealed class MainForm : Form
     private Button btnNoiseMute = null!;
     private ComboBox cboMicDevice = null!;
     private ComboBox cboSpkDevice = null!;
+    private ComboBox cboPreset = null!;
     private readonly ToolTip toolTipMic = new();
     private readonly ToolTip toolTipSpk = new();
     private readonly ToolTip toolTipNoise = new();
@@ -285,9 +286,16 @@ public sealed class MainForm : Form
         btnNoiseMute = new Button { Dock = DockStyle.Fill, Text = "🧹", Font = new Font("Segoe UI Emoji", 12f), TextAlign = ContentAlignment.MiddleCenter, Margin = sqMargin, BackColor = Color.FromArgb(120, 120, 120), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Enabled = false };
         btnNoiseMute.Click += (_, _) => ToggleNoiseSuppression();
         toolTipNoise.SetToolTip(btnNoiseMute, "Шумодав RNNoise (Ctrl+Alt+N)");
+        // пресет микрофона — компактный комбо в пустой колонке-заполнителе (интерфейс не усложняем)
+        cboPreset = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(45, 49, 54), ForeColor = Color.FromArgb(230, 230, 230), Width = 150, Anchor = AnchorStyles.Right, Margin = new Padding(0, 4, 8, 4) };
+        cboPreset.Items.Add("Динамический");
+        cboPreset.Items.Add("Конденсаторный");
+        cboPreset.Items.Add("Нейтральный");
+        cboPreset.SelectedIndexChanged += (_, _) => OnPresetChanged();
         togglesRow.Controls.Add(btnMicMute, 0, 0);
         togglesRow.Controls.Add(btnSpkMute, 1, 0);
         togglesRow.Controls.Add(btnNoiseMute, 2, 0);
+        togglesRow.Controls.Add(cboPreset, 3, 0);
 
         // row 4: выбор устройств — два комбо с подписями, на своей строке (широкие)
         var devicesRow = new TableLayoutPanel {
@@ -355,6 +363,12 @@ public sealed class MainForm : Form
         _settings = Settings.Load();
         PopulateServerCombo();
         PopulateDeviceCombos();
+        cboPreset.SelectedIndex = _settings.MicPreset switch
+        {
+            "dynamic" => 0,
+            "condenser" => 1,
+            _ => 2,
+        };
         txtUsername.Text = _settings.Username;
         SetHeaderStatus("Не подключено");
         // Авто-сессия стартует в OnHandleCreated: в конструкторе ещё нет UI-контекста,
@@ -972,6 +986,7 @@ public sealed class MainForm : Form
             audio = new AudioPipeline(_ws);
             audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
             audio.VoiceChainEnabled = _settings.VoiceChain;
+            audio.ApplyPreset(_settings.MicPreset);
             audio.OnLevel += OnMicLevel;
             audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
             _audio = audio;
@@ -1090,6 +1105,23 @@ public sealed class MainForm : Form
     }
 
     /// <summary>Смена устройства в комбо: сохраняем ID и, если голос активен, пересоздаём пайплайн.</summary>
+    /// <summary>Смена пресета: сохраняем и, если голос активен, применяем живьём.</summary>
+    private void OnPresetChanged()
+    {
+        _settings.MicPreset = cboPreset.SelectedIndex switch
+        {
+            0 => "dynamic",
+            1 => "condenser",
+            _ => "neutral",
+        };
+        _settings.Save();
+        if (_audio != null)
+        {
+            _audio.ApplyPreset(_settings.MicPreset);
+            SetStatusBar($"Пресет микрофона: {_settings.MicPreset}");
+        }
+    }
+
     private void OnDeviceComboChanged(bool mic)
     {
         var combo = mic ? cboMicDevice : cboSpkDevice;
@@ -1118,6 +1150,7 @@ public sealed class MainForm : Form
             var audio = new AudioPipeline(_ws);
             audio.NoiseSuppressionEnabled = _settings.NoiseSuppression;
             audio.VoiceChainEnabled = _settings.VoiceChain;
+            audio.ApplyPreset(_settings.MicPreset);
             audio.OnLevel += OnMicLevel;
             audio.Start(_settings.MicDeviceId, _settings.SpkDeviceId);
             _audio = audio;

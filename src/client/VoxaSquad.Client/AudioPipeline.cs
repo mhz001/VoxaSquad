@@ -59,21 +59,47 @@ public sealed class AudioPipeline : IDisposable
     // x1,x2,y1,y2 на каждый биквад
     private readonly float[][] _biqState = { new float[4], new float[4], new float[4] };
     private float _gateEnv = 0f, _gateGain = 0f, _compEnv = 0f, _compGain = 1f;
-    private const float GateOpenLin = 0.00562f;   // -45 dBFS
-    private const float GateCloseLin = 0.00251f;  // -52 dBFS (гистерезис)
-    private const float CompThrLin = 0.0631f;     // -24 dBFS
-    private const float CompRatio = 3.0f;
-    private const float MakeupLin = 1.585f;       // +4 dB
+    // Параметры цепочки — настраиваются пресетом под тип микрофона (см. ApplyPreset)
+    private float _hpHz = 100f;
+    private float _lsDb = -3f, _hsDb = 3f;
+    private float _gateOpenLin = 0.00562f;   // -45 dBFS
+    private float _gateCloseLin = 0.00251f;  // -52 dBFS (гистерезис)
+    private float _compThrLin = 0.0631f;     // -24 dBFS
+    private float _compRatio = 3.0f;
+    private float _makeupLin = 1.585f;       // +4 dB
+
+    /// <summary>Пресеты под тип микрофона: динамический (низкий выход, проксимити-бас,
+    /// меньше комнатного шума) vs конденсаторный (высокая чувствительность, ловит комнату/хисс).
+    /// neutral = текущие откалиброванные значения.</summary>
+    public void ApplyPreset(string preset)
+    {
+        switch (preset)
+        {
+            case "dynamic":
+                _hpHz = 140f; _lsDb = -2f; _hsDb = 4f;
+                _gateOpenLin = 0.00794f; _gateCloseLin = 0.00316f; // -42/-50 dBFS
+                _compThrLin = 0.0398f; _compRatio = 3.5f; _makeupLin = 1.995f; // -28 dB, +6 dB
+                break;
+            case "condenser":
+                _hpHz = 80f; _lsDb = -4f; _hsDb = 2f;
+                _gateOpenLin = 0.01259f; _gateCloseLin = 0.00501f; // -38/-46 dBFS (жёстче гейт против хисса)
+                _compThrLin = 0.1f; _compRatio = 4f; _makeupLin = 1.259f; // -20 dB, +2 dB
+                break;
+            default: // neutral
+                _hpHz = 100f; _lsDb = -3f; _hsDb = 3f;
+                _gateOpenLin = 0.00562f; _gateCloseLin = 0.00251f;
+                _compThrLin = 0.0631f; _compRatio = 3f; _makeupLin = 1.585f;
+                break;
+        }
+        InitChainCoeffs();
+    }
     private readonly short[] _chainShort = new short[FrameSamples];
 
     private void InitChainCoeffs()
     {
-        // HP Butterworth Q=0.707 @100 Гц
-        BiquadHP(100, 0.707, 0);
-        // Low shelf -3 дБ @300 Гц (убрать «коробочность»)
-        Shelf(300, -3, 0.707, 1);
-        // High shelf +3 дБ @3 кГц (присутствие)
-        Shelf(3000, 3, 0.707, 2);
+        BiquadHP(_hpHz, 0.707, 0);
+        Shelf(300, _lsDb, 0.707, 1);
+        Shelf(3000, _hsDb, 0.707, 2);
     }
 
     private void BiquadHP(double f0, double q, int idx)
@@ -149,18 +175,18 @@ public sealed class AudioPipeline : IDisposable
             // гейт: огибающая |x|, гистерезис open/close, плавный переход к целевому gain
             float ax = Math.Abs(x);
             _gateEnv = ax > _gateEnv ? ax : _gateEnv * rel + ax * (1 - rel);
-            float target = _gateEnv > GateOpenLin ? 1f : (_gateEnv < GateCloseLin ? 0f : _gateGain);
+            float target = _gateEnv > _gateOpenLin ? 1f : (_gateEnv < _gateCloseLin ? 0f : _gateGain);
             _gateGain += (target - _gateGain) * (1 - gsm);
             x *= _gateGain;
             // компрессор: детектор-огибающая, мягкий порог выше CompThr, makeup
             float cx = Math.Abs(x);
             _compEnv = cx > _compEnv ? cx : _compEnv * rel + cx * (1 - rel);
             float gLin = 1f;
-            if (_compEnv > CompThrLin)
+            if (_compEnv > _compThrLin)
             {
-                double dbOver = 20 * Math.Log10(_compEnv / CompThrLin);
-                double grDb = dbOver * (1 - 1 / CompRatio);
-                gLin = (float)(Math.Pow(10, -grDb / 20) * MakeupLin);
+                double dbOver = 20 * Math.Log10(_compEnv / _compThrLin);
+                double grDb = dbOver * (1 - 1 / _compRatio);
+                gLin = (float)(Math.Pow(10, -grDb / 20) * _makeupLin);
             }
             _compGain += (gLin - _compGain) * (1 - csm);
             float outS = x * _compGain;

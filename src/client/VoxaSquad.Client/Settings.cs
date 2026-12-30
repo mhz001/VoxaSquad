@@ -40,6 +40,9 @@ public class Settings
     /// Параметры зашиты в AudioPipeline под голос; переключатель — для экспериментов.</summary>
     public bool VoiceChain { get; set; } = true;
 
+    /// <summary>Пресет цепочки под тип микрофона: dynamic / condenser / neutral.</summary>
+    public string MicPreset { get; set; } = "neutral";
+
     /// <summary>Выбранные устройства WASAPI (MMDevice ID). Пусто = системное по умолчанию.
     /// Если устройство пропало — клиент фоллбечит на дефолт и пишет в статусбар.</summary>
     public string MicDeviceId { get; set; } = "";
